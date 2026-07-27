@@ -32,7 +32,7 @@
   - [3.3 MintPy / QGIS 结果怎么看](#sec-3-3)
   - [3.4 哪些脚本保留但不作为主线](#sec-3-4)
   - [3.5 归档建议](#sec-3-5)
-
+- [4. 包裹干涉相位 wrapped phase ](#sec-4)
 <a id="sec-0"></a>
 
 ## 0. 整体步骤介绍
@@ -1655,3 +1655,127 @@ cp mintpy/*.txt mintpy/*.cfg /work/home/panada/insar/archive/alos2_stack_NEW/con
 cp *.log *.err /work/home/panada/insar/archive/alos2_stack_NEW/logs/ 2>/dev/null
 cp mintpy/*.log mintpy/*.err /work/home/panada/insar/archive/alos2_stack_NEW/logs/ 2>/dev/null
 ```
+
+## 4. 包裹干涉相位 wrapped phase
+
+这里说的 **wrapped phase / phase / gradient**，主要对应你 ISCE2 流程里的这些文件。
+
+**在哪一步生成**
+
+1. **包裹干涉相位 wrapped phase**
+   
+   在 `cmd_2.sh` 的这一步生成：
+
+```text
+form_interferogram.py
+mosaic_interferogram.py
+diff_interferogram.py
+look_coherence.py
+```
+
+你真正常用的是差分后的包裹干涉图：
+
+```text
+pairs/230505-240126/insar/diff_230505-240126_8rlks_12alks.int
+```
+
+这个 `.int` 是复数干涉图，里面的相位 `angle(int)` 就是 wrapped phase，范围是 `-pi 到 pi`。
+
+2. **相干系数 coherence**
+
+也是 `look_coherence.py` 生成：
+
+```text
+pairs/230505-240126/insar/230505-240126_8rlks_12alks.cor
+```
+
+这个用来判断哪里可信，哪里可能只是噪声。
+
+3. **解缠相位 unwrapped phase**
+
+在 `cmd_4.sh` 的 `unwrap_interferogram.py` 生成：
+
+```text
+pairs/230505-240126/insar/filt_230505-240126_8rlks_12alks.unw
+pairs/230505-240126/insar/filt_230505-240126_8rlks_12alks_msk.unw
+```
+
+这个可以转 LOS 位移，做定量分析。
+
+4. **相位梯度 / 位移梯度**
+
+ISCE2 默认流程通常不会自动给你生成“gradient 图”。这个是你后处理自己算的。
+
+最推荐用这几个输入：
+
+```text
+wrapped phase: diff_230505-240126_8rlks_12alks.int
+unwrapped phase: filt_230505-240126_8rlks_12alks_msk.unw
+coherence: 230505-240126_8rlks_12alks.cor
+amplitude: 230505-240126_8rlks_12alks.amp
+```
+
+**怎么运用**
+
+你可以分三层看。
+
+第一层：看包裹相位条纹：
+
+```bash
+mdx.py pairs/230505-240126/insar/diff_230505-240126_8rlks_12alks.int
+```
+
+或者用之前的 quicklook/导出脚本生成 png/tif。包裹相位主要看：
+
+```text
+条纹是否连续
+断层附近是否突然变密
+是否有条纹错断
+是否有局部异常圆斑/边界
+```
+
+第二层：看解缠后的 LOS 位移：
+
+```text
+filt_230505-240126_8rlks_12alks_msk.unw
+```
+
+它用于定量，比如某处 LOS 位移多少米。
+
+ALOS-2 L 波段大致关系是：
+
+```text
+LOS 位移 = - unwrap_phase * wavelength / (4*pi)
+```
+
+波长约：
+
+```text
+0.236 m
+```
+
+第三层：算梯度图。
+
+如果你想看“形变变化最快的地方”，可以对解缠相位或 LOS 位移算梯度。比如后面 geocode 成 GeoTIFF 后，在 QGIS 里也可以做：
+
+```text
+Raster Calculator / Slope / Gradient
+```
+
+但更稳的是服务器上先生成梯度 GeoTIFF，再放到 QGIS 叠卫星底图。
+
+分析时建议这样组合：
+
+```text
+wrapped phase：看条纹和局部高梯度
+unwrapped LOS：看位移量
+gradient：看边界/突变/高应变带
+coherence：筛掉低可信区域
+amplitude：辅助判断滑坡、崩塌、失相干区域
+```
+
+不要单看 gradient。gradient 会把真实断层边界放大，也会把噪声、低相干、水体、阴影、解缠错误一起放大。你需要和 `.cor` 相干图一起判断。
+
+
+
+
