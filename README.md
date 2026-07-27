@@ -656,7 +656,7 @@ wzhctest 当前出现过 QOSMaxSubmitJobPerUserLimit，约等于同一时刻最�
 凡是 array 任务数大于 19，都要分块提交：0-18，然后 19-最后。
 ```
 
-手动先跑 `pair_up.py`：
+手动先跑 `pair_up.py`（需要修改ref_date和pairs）：
 
 ```bash
 cd /work/home/panada/insar/proc/alos2_stack_NEW
