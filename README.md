@@ -443,8 +443,7 @@ find: dates: No such file or directory
 cd /work/home/panada/insar/proc/alos2_stack_NEW
 
 awk '
-/^##################################################$/ && seen_read && NR > 1 {exit}
-/read data/ {seen_read=1}
+/^# estimate SLC offsets$/ {exit}
 {print}
 ' cmd_1.sh > run_cmd1_pre_offset.sh
 
