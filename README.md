@@ -213,9 +213,9 @@ OLD_WBD="/work/home/panada/insar/data/dem/wbd_1_arcsec/asf_watermask_clip.wbd"
 NEW_WBD="/work/home/panada/insar/data/dem/wbd_1_arcsec/asf_watermask_clip.wbd"
 
 OLD_REF="221221"
-NEW_REF="CHANGE_REF_YYMMDD"
+NEW_REF="CHANGE_REF_YYMMDD"(修改为参考日期）
 
-DATES=(CHANGE_YYMMDD_1 CHANGE_YYMMDD_2 CHANGE_REF_YYMMDD CHANGE_YYMMDD_4)
+DATES=(CHANGE_YYMMDD_1 CHANGE_YYMMDD_2 CHANGE_REF_YYMMDD CHANGE_YYMMDD_4)（修改为后日期 参考日期）
 
 PAIR_CONCURRENCY=8
 ION_CONCURRENCY=4
