@@ -361,7 +361,24 @@ source /work/home/panada/isce2_env.sh
 export ISCE_STACK=/work/home/panada/isce/isce2-main/contrib/stack
 
 cd /work/home/panada/insar/proc/alos2_stack_NEW
-${ISCE_STACK}/alosStack/create_cmds.py -stack_par alosStack.xml
+
+${ISCE_STACK}/alosStack/create_cmds.py \
+  -stack_par alosStack.xml
+
+# 仅从 estimate_slc_offset.py 命令中删除 WBD相关参数
+perl -0pi -e '
+s{
+  (\bestimate_slc_offset\.py[^\n]*?)
+  \s+-wbd\s+\S+
+  \s+-dem\s+\S+
+  (?:\s+-use_wbd_offset)?
+}{
+  $1
+}gx
+' cmd_1.sh
+
+echo "=== Check offset command ==="
+grep -n "estimate_slc_offset.py" cmd_1.sh
 ```
 
 注意：`create_cmds.py` 只生成 `cmd_1.sh`、`cmd_2.sh`、`cmd_3.sh` 等处理命令；它不会生成 `dates/` 和 `baseline/`。下一步必须先跑阶段 0，把原始 ALOS-2 数据读入 ISCE 工程。
@@ -372,13 +389,14 @@ ${ISCE_STACK}/alosStack/create_cmds.py -stack_par alosStack.xml
 grep -n "estimate_slc_offset\|use_wbd_offset" cmd_1.sh
 ```
 
-如果还有：
-
+正确命令应该类似：
 ```bash
-sed -i 's/ -use_wbd_offset//g' cmd_1.sh
+estimate_slc_offset.py \
+-idir dates \
+-ref_date 240128 \
+-sec_date ${dates2[i]}
 ```
 
-<a id="sec-2"></a>
 
 ## 2. 工程步骤：哪些 Slurm 自动连跑，哪里手动检查
 
