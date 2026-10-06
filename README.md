@@ -1386,6 +1386,210 @@ dates_ion 里有每个日期的 ion 文件
 
 <a id="sec-2-7"></a>
 
+#### 未滤波interferogram 地理编码(更改日期）
+
+生成water mask前后的结果
+
+```bash
+#!/bin/bash
+#SBATCH --job-name=geo_raw_phase
+#SBATCH --output=%x_%j.log
+#SBATCH --error=%x_%j.err
+#SBATCH -c 8
+#SBATCH --export=NONE
+#SBATCH -p wzhctest
+
+set -eo pipefail
+
+source /etc/profile
+module purge
+source /work/home/panada/env/scons_env/bin/activate
+source /work/home/panada/isce2_env.sh
+
+export ISCE_STACK=/work/home/panada/isce/isce2-main/contrib/stack
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+
+# ============================================================
+# Parameters
+# ============================================================
+
+ROOT=/work/home/panada/insar/proc/alos2_stack_NEW
+
+PAIR=231105-240128(更改
+REF=240128（更改
+
+NRLKS=8
+NALKS=12
+
+DEM=/work/home/panada/insar/data/dem/dem_aw3d30.dem.wgs84
+
+PAIR_INSAR=${ROOT}/pairs/${PAIR}/insar
+REF_TRACK=${ROOT}/dates_resampled/${REF}/${REF}.track.xml
+
+INT=diff_${PAIR}_${NRLKS}rlks_${NALKS}alks.int
+INT_PATH=${PAIR_INSAR}/${INT}
+
+WBD=${ROOT}/dates_resampled/${REF}/insar/${REF}_${NRLKS}rlks_${NALKS}alks.wbd
+
+OUT_RAW=${PAIR_INSAR}/geo_raw_wrapped_phase_${PAIR}.tif
+OUT_MASK=${PAIR_INSAR}/geo_raw_wrapped_phase_${PAIR}_wbdmask.tif
+
+# ============================================================
+# Input checks
+# ============================================================
+
+echo "=== Input check ==="
+
+if [ ! -f "${INT_PATH}" ]; then
+    echo "ERROR: interferogram not found:"
+    echo "${INT_PATH}"
+    exit 1
+fi
+
+if [ ! -f "${INT_PATH}.xml" ]; then
+    echo "ERROR: interferogram XML not found:"
+    echo "${INT_PATH}.xml"
+    exit 1
+fi
+
+if [ ! -f "${REF_TRACK}" ]; then
+    echo "ERROR: reference track not found:"
+    echo "${REF_TRACK}"
+    exit 1
+fi
+
+if [ ! -f "${DEM}" ]; then
+    echo "ERROR: DEM not found:"
+    echo "${DEM}"
+    exit 1
+fi
+
+if [ ! -f "${WBD}" ]; then
+    echo "ERROR: radar-coordinate water mask not found:"
+    echo "${WBD}"
+    exit 1
+fi
+
+ls -lh "${INT_PATH}" "${WBD}" "${REF_TRACK}" "${DEM}"
+
+# ============================================================
+# Geocode unfiltered complex differential interferogram
+# ============================================================
+
+echo "=== Geocode raw unfiltered interferogram ==="
+date
+
+cd "${PAIR_INSAR}"
+
+${ISCE_STACK}/alosStack/geocode.py \
+    -ref_date_stack_track "${REF_TRACK}" \
+    -dem "${DEM}" \
+    -input "${INT_PATH}" \
+    -nrlks "${NRLKS}" \
+    -nalks "${NALKS}"
+
+INT_GEO=${INT_PATH}.geo
+INT_GEO_VRT=${INT_GEO}.vrt
+
+if [ ! -f "${INT_GEO_VRT}" ]; then
+    echo "ERROR: geocoded interferogram VRT was not generated:"
+    echo "${INT_GEO_VRT}"
+    exit 1
+fi
+
+# ============================================================
+# Geocode water mask using nearest-neighbour interpolation
+# ============================================================
+
+echo "=== Geocode water mask ==="
+date
+
+${ISCE_STACK}/alosStack/geocode.py \
+    -ref_date_stack_track "${REF_TRACK}" \
+    -dem "${DEM}" \
+    -input "${WBD}" \
+    -interp_method nearest \
+    -nrlks "${NRLKS}" \
+    -nalks "${NALKS}"
+
+WBD_GEO=${WBD}.geo
+WBD_GEO_VRT=${WBD_GEO}.vrt
+
+if [ ! -f "${WBD_GEO_VRT}" ]; then
+    echo "ERROR: geocoded water mask VRT was not generated:"
+    echo "${WBD_GEO_VRT}"
+    exit 1
+fi
+
+# ============================================================
+# Output 1: raw wrapped phase without water mask
+# ============================================================
+
+echo "=== Create raw wrapped-phase GeoTIFF ==="
+date
+
+gdal_calc.py \
+    -A "${INT_GEO_VRT}" \
+    --calc="where(abs(A)>0,angle(A),-9999)" \
+    --outfile="${OUT_RAW}" \
+    --type=Float32 \
+    --NoDataValue=-9999 \
+    --co="COMPRESS=DEFLATE" \
+    --co="TILED=YES" \
+    --overwrite
+
+# ============================================================
+# Output 2: raw wrapped phase with water mask
+#
+# ISCE WBD convention:
+#   -1 = water
+#    0 = land
+# B >= 0 keeps land and masks water.
+# ============================================================
+
+echo "=== Create water-masked raw wrapped-phase GeoTIFF ==="
+date
+
+gdal_calc.py \
+    -A "${INT_GEO_VRT}" \
+    -B "${WBD_GEO_VRT}" \
+    --calc="where(logical_and(abs(A)>0,B>=0),angle(A),-9999)" \
+    --outfile="${OUT_MASK}" \
+    --type=Float32 \
+    --NoDataValue=-9999 \
+    --co="COMPRESS=DEFLATE" \
+    --co="TILED=YES" \
+    --overwrite
+
+# ============================================================
+# Output checks
+# ============================================================
+
+echo "=== Output files ==="
+
+ls -lh \
+    "${INT_GEO}"* \
+    "${WBD_GEO}"* \
+    "${OUT_RAW}" \
+    "${OUT_MASK}"
+
+echo "=== Raw phase information ==="
+
+gdalinfo -stats "${OUT_RAW}" |
+    grep -E "Size is|Coordinate System|Band |Type=|NoData|STATISTICS_MINIMUM|STATISTICS_MAXIMUM|STATISTICS_MEAN"
+
+echo "=== Water-masked phase information ==="
+
+gdalinfo -stats "${OUT_MASK}" |
+    grep -E "Size is|Coordinate System|Band |Type=|NoData|STATISTICS_MINIMUM|STATISTICS_MAXIMUM|STATISTICS_MEAN"
+
+echo "=== Completed ==="
+echo "Unmasked output: ${OUT_RAW}"
+echo "Water-masked output: ${OUT_MASK}"
+date
+```
+
+
 ### 2.7 阶段 5：滤波、解缠、地理编码、MintPy
 
 意义：
