@@ -647,7 +647,7 @@ cd /work/home/panada/insar/proc/alos2_stack_NEW
 find dates_resampled -path "*/s1/*.slc" -type f | wc -l
 find dates_resampled -path "*/insar/*_rg.off" -type f | wc -l
 find dates_resampled -path "*/insar/*_az.off" -type f | wc -l
-find dates_resampled/230127/insar -name "*lat*" -o -name "*lon*" -o -name "*hgt*" -o -name "*los*"
+find dates_resampled/230127（更改为reference）/insar -name "*lat*" -o -name "*lon*" -o -name "*hgt*" -o -name "*los*"
 ```
 
 只有 `dates_resampled` 存在，并且 `rg.off / az.off / lat / lon / hgt / los` 都存在，才能进入 2.4。
