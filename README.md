@@ -479,22 +479,61 @@ nano submit_01_geometry.sh
 set -euo pipefail
 cd /work/home/panada/insar/proc/alos2_stack_NEW
 
-jid_offset=$(sbatch --parsable run_offset_array.slurm)
-jid_resample=$(sbatch --parsable --dependency=afterok:$jid_offset run_resample_array.slurm)
-jid_tail=$(sbatch --parsable --dependency=afterok:$jid_resample run_cmd1_tail.slurm)
-jid_geo2rdr=$(sbatch --parsable --dependency=afterok:$jid_tail run_geo2rdr_array.slurm)
+CHUNK_SIZE=19
+QOS_WAIT=30
 
-echo "offset    $jid_offset"
-echo "resample  $jid_resample"
-echo "rdr2geo   $jid_tail"
-echo "geo2rdr   $jid_geo2rdr"
+get_count_from_array () {
+  grep "^${2}=" "$1" | sed 's/.*=(//; s/).*//' | wc -w
+}
+
+wait_job () {
+  local jid=$1 label=$2
+  echo "waiting $label $jid"
+  while squeue -j "$jid" -h | grep -q .; do sleep 20; done
+  sacct -j "$jid" --format=JobID,JobName,State,ExitCode,Elapsed,MaxRSS
+  if sacct -j "$jid" --format=State -n | grep -E "FAILED|CANCELLED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL" >/dev/null; then
+    echo "ERROR: $label failed: $jid"
+    exit 1
+  fi
+  sleep "$QOS_WAIT"
+}
+
+submit_array_chunks () {
+  local script=$1 arr_var=$2 max_run=$3 label=$4
+  local total=$(get_count_from_array "$script" "$arr_var")
+  local last=$((total - 1))
+  echo "=== $label (count=$total) ==="
+  local start=0
+  while [ "$start" -le "$last" ]; do
+    local end=$((start + CHUNK_SIZE - 1))
+    [ "$end" -gt "$last" ] && end="$last"
+    local n=$((end - start + 1))
+    local conc="$max_run"
+    [ "$n" -lt "$conc" ] && conc="$n"
+    local jid=$(sbatch --parsable --array=${start}-${end}%${conc} "$script")
+    echo "$label ${start}-${end}%${conc} $jid"
+    wait_job "$jid" "$label ${start}-${end}%${conc}"
+    start=$((end + 1))
+  done
+}
+
+submit_array_chunks run_offset_array.slurm dates2 3 offset
+submit_array_chunks run_resample_array.slurm dates 2 resample
+jid_tail=$(sbatch --parsable run_cmd1_tail.slurm)
+echo "rdr2geo $jid_tail"
+wait_job "$jid_tail" rdr2geo
+submit_array_chunks run_geo2rdr_array.slurm dates2 3 geo2rdr
+echo "=== submit_01_geometry done ==="
+date
 ```
 
-运行：
+运行（超过 19 个日期时自动按 19 分块，建议放后台 `nohup` 跑）：
 
 ```bash
-bash submit_01_geometry.sh
-squeue -u panada
+chmod +x submit_01_geometry.sh
+bash -n submit_01_geometry.sh
+nohup bash submit_01_geometry.sh > submit_01_geometry.log 2>&1 &
+tail -f submit_01_geometry.log
 ```
 
 阶段 1 硬检查（全部通过才能进阶段 2）：
@@ -592,11 +631,19 @@ submit_dates2_array () {
   local script=$1 label=$2
   local date_count=$(get_count_from_array "$script" dates2)
   local last_index=$((date_count - 1))
-  local conc="$DATE_MAX_RUNNING"
-  [ "$date_count" -lt "$conc" ] && conc="$date_count"
-  local jid=$(sbatch --parsable --array=0-${last_index}%${conc} "$script")
-  echo "$label 0-${last_index}%${conc} $jid"
-  wait_job "$jid" "$label"
+  echo "=== $label (count=$date_count) ==="
+  local start=0
+  while [ "$start" -le "$last_index" ]; do
+    local end=$((start + PAIR_CHUNK_SIZE - 1))
+    [ "$end" -gt "$last_index" ] && end="$last_index"
+    local n=$((end - start + 1))
+    local conc="$DATE_MAX_RUNNING"
+    [ "$n" -lt "$conc" ] && conc="$n"
+    local jid=$(sbatch --parsable --array=${start}-${end}%${conc} "$script")
+    echo "$label ${start}-${end}%${conc} $jid"
+    wait_job "$jid" "$label ${start}-${end}%${conc}"
+    start=$((end + 1))
+  done
 }
 
 submit_pair_chunks run_form_array.slurm form
