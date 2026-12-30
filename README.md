@@ -1,128 +1,111 @@
-# ALOS-2 ISCE2 + MintPy 可复用处理流程
+# ALOS-2 ISCE2 + POT + MintPy 可复用统一处理流程
 
-本文档是把本次已经跑通的 ALOS-2 时序 InSAR 流程整理成可复用模板。以后换区域时，按本文顺序做，不要直接改旧成功工程。
+本文档将已经实测跑通的 **ALOS-2 常规 InSAR / MintPy 时序流程**、**全幅多窗口 POT 形变获取流程** 与 **基于 POT 偏移的单次复数 SLC 精配准及干涉出图流程** 整合为一套可快速替换数据、支持批量部署的统一模板。以后换区域或换时间对时，按本文分叉执行，不要直接修改旧成功工程。
 
-本次成功案例路径：
+典型参考工程路径：
+- 常规多期时序工程：`/work/home/panada/insar/proc/alos2_stack`
+- 震前/震后无 POT 短基线对工程：`/work/home/panada/insar/proc/alos2_stack_NEW`
+- 跨震 POT + 精配准工程：`/work/home/panada/insar/proc/126-740-RU2_7-20230505-240126`
 
-```bash
-/work/home/panada/insar/proc/alos2_stack
-```
+---
 
 ## 目录
 
-- [0. 整体步骤介绍](#sec-0)
-- [1. 工程和数据准备](#sec-1)
-  - [1.1 新区域需要改什么](#sec-1-1)
+- [0. 整体流程分流：不进行 POT vs 进行 POT](#sec-0)
+- [1. 工程和数据准备（两条路线共用）](#sec-1)
+  - [1.1 新区域/新时间对需要改什么](#sec-1-1)
   - [1.2 新建工程，只复制流程文件](#sec-1-2)
-  - [1.3 准备新区域数据、DEM、water mask](#sec-1-3)
-  - [1.4 一键替换旧工程参数](#sec-1-4)
+  - [1.3 准备或确认数据、DEM、water mask](#sec-1-3)
+  - [1.4 一键替换旧工程参数（升级版 `retarget_project.sh`）](#sec-1-4)
   - [1.5 检查替换结果](#sec-1-5)
-  - [1.6 检查 alosStack.xml 并重新生成 cmd](#sec-1-6)
-- [2. 工程步骤：哪些 Slurm 自动连跑，哪里手动检查](#sec-2)
+  - [1.6 检查 `alosStack.xml` 并重新生成 `cmd`](#sec-1-6)
+- [2. 常规处理步骤（含共同前置与【不进行 POT】路线 A）](#sec-2)
   - [2.1 先确认所有 Slurm 都在](#sec-2-1)
-  - [2.2 阶段 0：读取数据，生成 dates/baseline](#sec-2-2)
-  - [2.3 阶段 1：几何准备](#sec-2-3)
-  - [2.4 阶段 2：干涉图、多视、几何多视](#sec-2-4)
-  - [2.5 阶段 3：电离层到检查图](#sec-2-5)
-  - [2.6 阶段 4：应用电离层校正](#sec-2-6)
-  - [2.7 阶段 5：滤波、解缠、地理编码、MintPy](#sec-2-7)
+  - [2.2 阶段 0：读取数据，生成 `dates/` 与 `baseline/`（A/B 共用）](#sec-2-2)
+  - [2.3 阶段 1：几何准备与初配准 SLC（A/B 共用）](#sec-2-3)
+  - [2.4 阶段 2：干涉图、多视、几何多视（A/B 共用）](#sec-2-4)
+  - [2.4.1 【路线 A1 终点】批量地理编码导出缠绕相位与单像元清晰相干图](#sec-2-4-1)
+  - [2.5 【仅路线 A2】阶段 3：电离层估计与人工筛查](#sec-2-5)
+  - [2.6 【仅路线 A2】阶段 4：应用电离层校正](#sec-2-6)
+  - [2.7 【仅路线 A2】阶段 5：滤波、解缠、地理编码、MintPy](#sec-2-7)
 - [3. 其它说明](#sec-3)
-  - [3.1 water mask 到底怎么用](#sec-3-1)
-  - [3.2 Slurm 核数和并发怎么理解](#sec-3-2)
+  - [3.1 water mask 与 DEM 阴影/叠掩掩膜怎么用](#sec-3-1)
+  - [3.2 Slurm 核数、并发与磁盘配额](#sec-3-2)
   - [3.3 MintPy / QGIS 结果怎么看](#sec-3-3)
   - [3.4 哪些脚本保留但不作为主线](#sec-3-4)
   - [3.5 归档建议](#sec-3-5)
-- [4. 包裹干涉相位 wrapped phase ](#sec-4)
+- [4. 包裹干涉相位、相干性与相位梯度说明](#sec-4)
+- [5. 【路线 B1】全幅多窗口 POT 形变获取（单对与批量替换）](#sec-5)
+  - [5.1 适用场景与核心约定](#sec-5-1)
+  - [5.2 代码文件清单](#sec-5-2)
+  - [5.3 快速替换参数与批量部署（`pot_pairs.tsv`）](#sec-5-3)
+  - [5.4 提交、断点续跑与输出结果](#sec-5-4)
+- [6. 【路线 B2】基于 POT 偏移的单次复数 SLC 精配准与干涉出图（批量通用版）](#sec-6)
+  - [6.1 原理、映射公式与关键约束](#sec-6-1)
+  - [6.2 代码文件清单](#sec-6-2)
+  - [6.3 一键提交与自动串联（复用 `pot_pair_REF-SEC.conf`）](#sec-6-3)
+  - [6.4 检验脚本与放行标准（残差路径测试 + 闭合测试）](#sec-6-4)
+  - [6.5 输出文件清单与四窗口公平量化对比](#sec-6-5)
+
+---
+
 <a id="sec-0"></a>
 
-## 0. 整体步骤介绍
+## 0. 整体流程分流：不进行 POT vs 进行 POT
 
-完整流程是：
+根据形变量级和研究目标，先确定走哪一条路线：
 
-```text
-手动：新建处理工程，只复制流程文件；data/DEM/water mask 目录可继续沿用
-手动：一键替换旧路径、旧日期、旧 pair，并检查
-手动：检查 alosStack.xml，重新 create_cmds.py
+| 路线 | 适用场景 | 需执行的阶段 | 跳过/注意事项 |
+|---|---|---|---|
+| **路线 A1（不进行 POT，轻量出图）** | 震前/震后 14 天短基线对、只需未滤波差分缠绕相位图和相干图 | 第 1 节 → `2.2` 阶段 0 → `2.3` 阶段 1 → `2.4` 阶段 2 → `2.4.1` 批量导出 | **关闭 `-subband`（省 2/3 硬盘与耗时）**；跳过 `2.5–2.7` 和第 5–6 节 |
+| **路线 A2（不进行 POT，完整时序）** | 常规慢速形变、需电离层校正 + 解缠 + MintPy 时序速度场 | 第 1 节 → `2.2` 阶段 0 → `2.3` 阶段 1 → `2.4` 阶段 2 → `2.5–2.7` 阶段 3–5 | **保留 `-subband`**；跳过第 5–6 节 |
+| **路线 B（进行 POT 偏移 + POT 精配准）** | 跨震大位移（米级错位）、强变形滑坡、常规初配准失相干的像对 | 第 1 节 → `2.2` 阶段 0 → `2.3` 阶段 1 → `2.4` 阶段 2（获取 `rg_rect.off` 与 `8×12` 几何） → **第 5 节（B1：全幅多窗口 POT）** → **第 6 节（B2：POT 单次复数重采样 + 干涉/相干/梯度）** | **关闭 `-subband`**；跳过 `2.5–2.7`（如需电离层/解缠可再单独衔接） |
 
-自动：run_cmd1_pre_offset.slurm
-手动：检查 dates/ 和 baseline/ 是否生成
-
-自动：submit_01_geometry.sh
-手动：检查几何结果
-
-自动：submit_02_pairs.sh
-手动：检查干涉图、相干性、affine_transform
-
-自动：submit_03_ion_until_check.sh
-手动：看 fig_ion，判断是否排除坏 pair
-
-自动：submit_04_ion_apply.sh
-手动：检查 ion 校正是否应用
-
-自动：submit_05_final_mintpy.sh
-手动：检查 unwrap、geocode、MintPy 输出
-```
-
-这里的“自动”不是把所有 Slurm 合并成一个大 Slurm，而是用一个 `submit_*.sh` 脚本自动提交多个原来的 `run_*.slurm`：
-
-```bash
-sbatch --dependency=afterok:上一步JOBID 下一步.slurm
-```
-
-所以你需要保留：
+整体分叉示意：
 
 ```text
-1. 原来的 run_*.slurm / mintpy/run_*.slurm
-2. 新增的 submit_01 到 submit_05
+[共同前置：第 1 节准备 -> 2.2 阶段 0 (读数据) -> 2.3 阶段 1 (初配准/几何) -> 2.4 阶段 2 (rg_rect.off 与 8x12 几何)]
+         │
+         ├── 不做 POT ──┬── 只要相位图 + 相干图（震前/震后单对）──> [2.4.1 批量地理编码导出] -> 结束（路线 A1）
+         │              └── 要电离层 + 解缠 + MintPy 时序 ────────> [2.5 阶段 3 -> 2.6 阶段 4 -> 2.7 阶段 5] -> 结束（路线 A2）
+         │
+         └── 要做 POT ────> [第 5 节 B1：pot_pairs.tsv 批量部署 -> 全幅多窗口 POT 形变获取]
+                              └──> [第 6 节 B2：T0 复现门控 -> 单次复数重采样 -> 差分干涉/96视相干/复数相位梯度] -> 结束（路线 B）
 ```
 
-你手动运行的是 `run_cmd1_pre_offset.slurm` 和 `submit_01` 到 `submit_05`。其中 `run_cmd1_pre_offset.slurm` 负责生成 `dates/`、`baseline/` 等基础目录；`submit_01` 到 `submit_05` 内部会自动 `sbatch` 原来的计算脚本。
+> **重要概念区分（避免混淆 `NEW_REF`）**：
+> - `NEW_REF`（Stack 几何参考日期）只决定“所有日期重采样到哪同一套雷达像素网格（共用一套 `lat/lon/wbd`）”，**不会**强行把所有干涉对都变成以 `NEW_REF` 为起点。
+> - 每个干涉对 `DATE1-DATE2` 永远以横杠前的**前时间 `DATE1`** 为干涉参考、后时间 `DATE2` 为辅景（$I = S_{\text{DATE1}} \cdot S_{\text{DATE2}}^*$）。例如把 `NEW_REF=230505` 用于 `230421-230505`、`240126-240209`、`240209-240223` 三对时，三对各自以前时间为参考，但空间网格与跨震 `230505-240126` 完全像素对齐。
+
+---
 
 <a id="sec-1"></a>
 
-## 1. 工程和数据准备
+## 1. 工程和数据准备（两条路线共用）
 
 <a id="sec-1-1"></a>
 
-### 1.1 新区域需要改什么
+### 1.1 新区域/新时间对需要改什么
 
-每次换区域，主要改这些：
-
-```text
-NEW_PROC       新处理目录
-NEW_DATA       ALOS-2 数据目录；如果你继续用原目录，就保持旧路径不变
-NEW_DEM        DEM 文件；如果 DEM 仍覆盖新区域，就保持旧路径不变
-NEW_WBD        water mask 文件；如果仍覆盖新区域，就保持旧路径不变
-NEW_REF        新参考日期，YYMMDD 格式
-DATES          全部日期
-DATES2         非参考日期
-PAIRS          全部干涉 pair
-Slurm array    数组范围，0 到 数量-1
-MintPy 配置    metaFile / baselineDir / unwFile / corFile / geomFile / reference.date
-```
-
-本次成功案例参数：
+每次换区域或换时间对，主要修改以下参数：
 
 ```text
-DATES = 220316 220413 221221 230315 230412 231206
-REFERENCE_DATE = 221221
-DATES2 = 220316 220413 230315 230412 231206
-PAIRS = 14 个 pair
-RLOOKS1/ALOOKS1 = 2/3
-RLOOKS2/ALOOKS2 = 4/4
-FINAL_LOOKS = 8rlks_12alks
-ION_LOOKS = 64rlks_96alks
+OLD_PROC / NEW_PROC  旧模板目录 / 新处理目录
+OLD_DATA / NEW_DATA  ALOS-2 原始数据目录（沿用原目录则不变）
+OLD_DEM  / NEW_DEM   DEM 文件路径（沿用则不变）
+OLD_WBD  / NEW_WBD   water mask 文件路径（沿用则不变）
+OLD_REF  / NEW_REF   旧参考日期 / 新 Stack 参考日期（6 位 YYMMDD）
+DATES                全部日期（6 位 YYMMDD 升序）
+DATES2               非参考日期（脚本自动从 DATES 中剔除 NEW_REF）
+CUSTOM_PAIRS         为空则自动生成全部两两组合；填入具体 pair 则只算指定对
+ENABLE_SUBBAND       0 = 不生成子带（路线 A1 和路线 B 推荐，省 2/3 空间）；1 = 生成子带（路线 A2 电离层必需）
 ```
 
 <a id="sec-1-2"></a>
 
 ### 1.2 新建工程，只复制流程文件
 
-不要直接改旧目录，也不建议 `cp -a` 复制整个旧 `proc`，因为会把 `dates_resampled/`、`pairs/`、`pairs_ion/`、MintPy `.h5` 等大结果一起复制过去。
-
-这里的 `alos2_stack_NEW` 就是本次要跑的新处理工程目录，不是文档目录，也不是系统自动生成的名字。你可以继续用这个名字，不需要再改名；以后换区域时，也可以把它换成更具体的名字。
-
-推荐只复制脚本、配置和文档：
+不要直接修改旧成功工程，也不要 `cp -a` 复制 `dates_resampled/`、`pairs/`、`MintPy .h5` 等大文件。推荐只复制脚本和配置：
 
 ```bash
 cd /work/home/panada/insar/proc
@@ -131,17 +114,16 @@ cd alos2_stack_NEW
 
 cp ../alos2_stack/*.slurm ./
 cp ../alos2_stack/alosStack.xml ./
-cp ../alos2_stack/*.md ./ 2>/dev/null
+cp ../alos2_stack/*.md ./ 2>/dev/null || true
 
+# 仅路线 A2 需要 MintPy 时再复制 mintpy/
 mkdir -p mintpy
-cp ../alos2_stack/mintpy/*.slurm mintpy/
-cp ../alos2_stack/mintpy/*.txt mintpy/
-cp ../alos2_stack/mintpy/*.cfg mintpy/ 2>/dev/null
+cp ../alos2_stack/mintpy/*.slurm mintpy/ 2>/dev/null || true
+cp ../alos2_stack/mintpy/*.txt mintpy/ 2>/dev/null || true
+cp ../alos2_stack/mintpy/*.cfg mintpy/ 2>/dev/null || true
 ```
 
-如果你已经建好了 `/work/home/panada/insar/proc/alos2_stack_NEW`，这一节不用重复做，直接进入 1.4。
-
-确认 Slurm 文件还在：
+确认 Slurm 文件齐全：
 
 ```bash
 find . -maxdepth 2 -name "*.slurm" | sort
@@ -151,51 +133,31 @@ find . -maxdepth 2 -name "*.slurm" | sort
 
 ### 1.3 准备或确认数据、DEM、water mask
 
-如果你不想改数据目录，可以继续使用本次目录：
+确认原始数据目录、DEM、water mask 覆盖新区域且 `.xml/.vrt` 存在：
 
 ```bash
-/work/home/panada/insar/data/alos2
-/work/home/panada/insar/data/dem/dem_aw3d30.dem.wgs84
-/work/home/panada/insar/data/dem/wbd_1_arcsec/asf_watermask_clip.wbd
-/work/home/panada/insar/proc/alos2_stack_NEW
-```
-
-这时只需要确认这些数据覆盖新区域：
-
-```text
-ALOS-2 数据：新日期数据在 /work/home/panada/insar/data/alos2 里，并且解压/命名正确
-DEM：原 DEM 覆盖新区域，并且 .xml/.vrt 存在
-water mask：原 water mask 覆盖新区域，并且 .xml/.vrt 存在
-```
-
-检查 DEM：
-
-```bash
+ls /work/home/panada/insar/data/alos2
 ls -lh /work/home/panada/insar/data/dem/dem_aw3d30.dem.wgs84*
 grep -A2 -n "FILE_NAME" /work/home/panada/insar/data/dem/dem_aw3d30.dem.wgs84.xml
-```
-
-检查 water mask：
-
-```bash
 ls -lh /work/home/panada/insar/data/dem/wbd_1_arcsec/asf_watermask_clip.wbd*
 grep -A2 -n "FILE_NAME" /work/home/panada/insar/data/dem/wbd_1_arcsec/asf_watermask_clip.wbd.xml
 ```
 
 <a id="sec-1-4"></a>
 
-### 1.4 一键替换旧工程参数
+### 1.4 一键替换旧工程参数（升级版 `retarget_project.sh`）
 
-在新工程目录创建：
+相比旧版，本升级版补齐了实测中发现的所有漏改项：
+1. 支持 `CUSTOM_PAIRS`：可只跑指定像对（如震前/震后 3 对），不再强制生成全组合；
+2. 自动同步修复 `run_cmd1_tail.slurm`（`-idir dates` 写全日期，`-idir dates_resampled` 仅写 `$NEW_REF`）；
+3. 自动修复 `run_radar_dem_offset.slurm` 的 `-amp` 路径指向实际包含 `$NEW_REF` 的 pair；
+4. 自动清理 `run_offset_array.slurm` 中的 `-wbd/-dem`（防止 `estimate_slc_offset.py` 第 393 行报 `lat.rdr` 不存在）；
+5. 支持 `ENABLE_SUBBAND=0/1` 开关控制是否写入上下子带 SLC；
+6. 不再因未复制 `mintpy/` 而在最后一行报错。
 
 ```bash
 cd /work/home/panada/insar/proc/alos2_stack_NEW
-nano retarget_project.sh
-```
-
-写入：
-
-```bash
+cat <<'EOF' > retarget_project.sh
 #!/bin/bash
 set -euo pipefail
 
@@ -213,9 +175,16 @@ OLD_WBD="/work/home/panada/insar/data/dem/wbd_1_arcsec/asf_watermask_clip.wbd"
 NEW_WBD="/work/home/panada/insar/data/dem/wbd_1_arcsec/asf_watermask_clip.wbd"
 
 OLD_REF="221221"
-NEW_REF="CHANGE_REF_YYMMDD"(修改为参考日期）
+NEW_REF="230505"
 
-DATES=(CHANGE_YYMMDD_1 CHANGE_YYMMDD_2 CHANGE_REF_YYMMDD CHANGE_YYMMDD_4)（修改为后日期 参考日期）
+DATES=(230421 230505 240126 240209 240223)
+
+# 留空 () 则自动生成全部两两组合；填入具体 pair 则只计算指定对
+CUSTOM_PAIRS=(230421-230505 240126-240209 240209-240223)
+
+# 0 = 关闭 -subband（路线 A1 与路线 B 强烈推荐，省 2/3 空间与耗时）
+# 1 = 保留 -subband（路线 A2 做电离层校正时必须开启）
+ENABLE_SUBBAND=0
 
 PAIR_CONCURRENCY=8
 ION_CONCURRENCY=4
@@ -230,11 +199,24 @@ for d in "${DATES[@]}"; do
   [ "$d" = "$NEW_REF" ] || DATES2+=("$d")
 done
 
-PAIRS=()
-for ((i=0; i<${#DATES[@]}; i++)); do
-  for ((j=i+1; j<${#DATES[@]}; j++)); do
-    PAIRS+=("${DATES[$i]}-${DATES[$j]}")
+if [ "${#CUSTOM_PAIRS[@]}" -gt 0 ]; then
+  PAIRS=("${CUSTOM_PAIRS[@]}")
+else
+  PAIRS=()
+  for ((i=0; i<${#DATES[@]}; i++)); do
+    for ((j=i+1; j<${#DATES[@]}; j++)); do
+      PAIRS+=("${DATES[$i]}-${DATES[$j]}")
+    done
   done
+fi
+
+# 选出第一个包含 NEW_REF 的 pair 供 run_radar_dem_offset.slurm 的 -amp 使用
+AMP_PAIR="${PAIRS[0]}"
+for p in "${PAIRS[@]}"; do
+  if [[ "$p" == "${NEW_REF}-"* ]] || [[ "$p" == *"-${NEW_REF}" ]]; then
+    AMP_PAIR="$p"
+    break
+  fi
 done
 
 date_block="${DATES[*]}"
@@ -254,55 +236,70 @@ for f in $files; do
   perl -0pi -e "s#\Q${NEW_PROC}_NEW\E#$NEW_PROC#g" "$f"
 done
 
+# 更新数组变量
 [ -f run_resample_array.slurm ] && perl -0pi -e "s/dates=\([^)]*\)/dates=($date_block)/s" run_resample_array.slurm
-
 for f in run_offset_array.slurm run_geo2rdr_array.slurm run_rect_range_offset.slurm; do
   [ -f "$f" ] && perl -0pi -e "s/dates2=\([^)]*\)/dates2=($date2_block)/s" "$f"
 done
-
 for f in run_form_array.slurm run_mosaic_array.slurm run_diff_array.slurm run_look_array.slurm run_filt_array.slurm run_unwrap_array.slurm run_geocode_array.slurm run_ion_correct_array.slurm; do
   [ -f "$f" ] && perl -0pi -e "s/insarpair=\([^)]*\)/insarpair=($pair_block)/s" "$f"
 done
-
 for f in run_ion_array.slurm run_ion_unwrap_array.slurm run_ion_filt_array.slurm run_ion_prep_array.slurm run_ion_cal_array.slurm; do
   [ -f "$f" ] && perl -0pi -e "s/ionpair=\([^)]*\)/ionpair=($pair_block)/s" "$f"
 done
-
 [ -f run_quicklook_gdal.slurm ] && perl -0pi -e "s/pairs=\([^)]*\)/pairs=($pair_block)/s" run_quicklook_gdal.slurm
 
+# 修复 run_cmd1_tail.slurm 两行 mosaic_parameter.py（dates 写全部日期，dates_resampled 只写 NEW_REF）
+if [ -f run_cmd1_tail.slurm ]; then
+  perl -pi -e "s/(-idir dates -ref_date \d{6} -sec_date)\s+[0-9 ]+/\$1 $date_block /" run_cmd1_tail.slurm
+  perl -pi -e "s/(-idir dates_resampled -ref_date \d{6} -sec_date)\s+[0-9 ]+/\$1 $NEW_REF /" run_cmd1_tail.slurm
+fi
+
+# 修复 run_radar_dem_offset.slurm 的 -amp 路径
+if [ -f run_radar_dem_offset.slurm ]; then
+  perl -pi -e "s#pairs/[0-9]{6}-[0-9]{6}/insar/[0-9]{6}-[0-9]{6}_2rlks_3alks\.amp#pairs/${AMP_PAIR}/insar/${AMP_PAIR}_2rlks_3alks.amp#g" run_radar_dem_offset.slurm
+fi
+
+# 清理 run_offset_array.slurm 中的 -wbd/-dem 防止 lat.rdr 报错
+if [ -f run_offset_array.slurm ]; then
+  sed -i '/-wbd /d; /-dem /d; s/-sec_date \$d \\/-sec_date \$d/' run_offset_array.slurm
+fi
+
+# 按需关闭 -subband（路线 A1 / B 省空间与耗时）
+if [ "$ENABLE_SUBBAND" -eq 0 ] && [ -f run_resample_array.slurm ]; then
+  sed -i '/-subband/d; s/-nalks1 3 \\/-nalks1 3/' run_resample_array.slurm
+fi
+
+# 更新数组上下界
 for f in run_form_array.slurm run_mosaic_array.slurm run_diff_array.slurm run_look_array.slurm run_filt_array.slurm run_unwrap_array.slurm run_geocode_array.slurm run_ion_correct_array.slurm; do
-  [ -f "$f" ] && perl -0pi -e "s/#SBATCH --array=0-\d+%\d+/#SBATCH --array=0-$pair_last%$PAIR_CONCURRENCY/" "$f"
+  [ -f "$f" ] && perl -0pi -e "s/#SBATCH --array=0-\d+(?:%\d+)?/#SBATCH --array=0-$pair_last%$PAIR_CONCURRENCY/" "$f"
 done
-
 for f in run_ion_array.slurm run_ion_unwrap_array.slurm run_ion_filt_array.slurm run_ion_prep_array.slurm run_ion_cal_array.slurm; do
-  [ -f "$f" ] && perl -0pi -e "s/#SBATCH --array=0-\d+%\d+/#SBATCH --array=0-$pair_last%$ION_CONCURRENCY/" "$f"
+  [ -f "$f" ] && perl -0pi -e "s/#SBATCH --array=0-\d+(?:%\d+)?/#SBATCH --array=0-$pair_last%$ION_CONCURRENCY/" "$f"
 done
-
 for f in run_offset_array.slurm run_geo2rdr_array.slurm run_rect_range_offset.slurm; do
-  [ -f "$f" ] && perl -0pi -e "s/#SBATCH --array=0-\d+%\d+/#SBATCH --array=0-$date2_last%$DATE2_CONCURRENCY/" "$f"
+  [ -f "$f" ] && perl -0pi -e "s/#SBATCH --array=0-\d+(?:%\d+)?/#SBATCH --array=0-$date2_last%$DATE2_CONCURRENCY/" "$f"
 done
+[ -f run_resample_array.slurm ] && perl -0pi -e "s/#SBATCH --array=0-\d+(?:%\d+)?/#SBATCH --array=0-$date_last%$RESAMPLE_CONCURRENCY/" run_resample_array.slurm
 
-[ -f run_resample_array.slurm ] && perl -0pi -e "s/#SBATCH --array=0-\d+%\d+/#SBATCH --array=0-$date_last%$RESAMPLE_CONCURRENCY/" run_resample_array.slurm
-
-echo "=== old strings check ==="
-grep -R "$OLD_PROC\|$OLD_DATA\|$OLD_DEM\|$OLD_WBD\|$OLD_REF" -n -- *.slurm mintpy/*.slurm alosStack.xml mintpy/*.txt 2>/dev/null || true
-
-echo "=== duplicated NEW path check ==="
-grep -R "${NEW_PROC}_NEW" -n -- *.slurm mintpy/*.slurm alosStack.xml mintpy/*.txt 2>/dev/null || true
+echo "=== key commands check ==="
+grep -n "mosaic_parameter" run_cmd1_tail.slurm 2>/dev/null || true
+grep -n "\-amp" run_radar_dem_offset.slurm 2>/dev/null || true
+tail -n 6 run_offset_array.slurm 2>/dev/null || true
+tail -n 6 run_resample_array.slurm 2>/dev/null || true
 
 echo "=== generated dates ==="
-echo "DATES: ${DATES[*]}"
-echo "DATES2: ${DATES2[*]}"
+echo "DATES (${#DATES[@]}): ${DATES[*]}"
+echo "DATES2 (${#DATES2[@]}): ${DATES2[*]}"
 echo "PAIRS (${#PAIRS[@]}): ${PAIRS[*]}"
+echo "AMP_PAIR: ${AMP_PAIR}"
+echo "ENABLE_SUBBAND: ${ENABLE_SUBBAND}"
 
 echo "=== bash syntax check ==="
 bash -n *.slurm
-bash -n mintpy/*.slurm
-```
+compgen -G "mintpy/*.slurm" >/dev/null && bash -n mintpy/*.slurm || true
+EOF
 
-运行：
-
-```bash
 chmod +x retarget_project.sh
 ./retarget_project.sh
 ```
@@ -311,49 +308,34 @@ chmod +x retarget_project.sh
 
 ### 1.5 检查替换结果
 
-检查旧值是否还残留：
+核对旧目录、旧日期有没有残留在主线脚本中，同时确认当前目录没有残留上次跑过的旧 `dates/` / `dates_resampled/` / `pairs/`：
 
 ```bash
-grep -R "/work/home/panada/insar/proc/alos2_stack\|221221\|220316\|220413\|230315\|230412\|231206\|dem_aw3d30\|asf_watermask_clip" -n -- *.slurm mintpy/*.slurm alosStack.xml mintpy/*.txt 2>/dev/null
-```
-
-看法：
-
-```text
-旧处理目录还出现：必须改
-旧 DEM、旧 water mask 还出现：如果你本来就继续使用原 DEM/WBD，可以保留
-旧日期还出现：如果新区域不是同一天，必须改
-新区域刚好同日期：可以保留
-```
-
-检查 Bash 语法：
-
-```bash
+ls -ld dates dates_resampled baseline pairs 2>/dev/null || echo "OK: no old data dirs"
+grep -Rn "221221\|220316\|220413\|230315\|230412\|231206" \
+  run_offset_array.slurm run_resample_array.slurm run_cmd1_tail.slurm run_geo2rdr_array.slurm \
+  run_form_array.slurm run_mosaic_array.slurm run_radar_dem_offset.slurm run_rect_range_offset.slurm \
+  run_diff_array.slurm run_look_array.slurm run_look_geom.slurm alosStack.xml 2>/dev/null || echo "OK: clean"
 bash -n *.slurm
-bash -n mintpy/*.slurm
 ```
 
 <a id="sec-1-6"></a>
 
-### 1.6 检查 alosStack.xml 并重新生成 cmd
+### 1.6 检查 `alosStack.xml` 并重新生成 `cmd`
 
-检查：
+检查关键字段：
 
 ```bash
-grep -n "data directory\|dem for coregistration\|dem for geocoding\|water body\|reference date\|use water body" alosStack.xml
+grep -n -iE "data directory|dem for|water body|reference date|dates to be included|use water body" alosStack.xml
 ```
 
-确认：
+- 如果 `/work/home/panada/insar/data/alos2` 里混放了其他日期/其他轨道的数据，务必取消 `alosStack.xml` 中 `dates to be included` 的注释，写明本次需要的日期列表，例如：
+  ```xml
+  <property name="dates to be included">['230421', '230505', '240126', '240209', '240223']</property>
+  ```
+- 确认 `use water body to dertermine number of matching offsets` 为 `None`。
 
-```text
-data directory      ALOS-2 数据目录；如果不改数据目录，就仍是 /work/home/panada/insar/data/alos2
-dem for coregistration / geocoding   DEM；如果不改 DEM，就仍是 dem_aw3d30.dem.wgs84
-water body          water mask；如果不改，就仍是 asf_watermask_clip.wbd
-reference date      新参考日期
-use water body to dertermine number of matching offsets   None
-```
-
-重新生成命令：
+重新生成 `cmd_*.sh`：
 
 ```bash
 source /work/home/panada/env/scons_env/bin/activate
@@ -362,10 +344,9 @@ export ISCE_STACK=/work/home/panada/isce/isce2-main/contrib/stack
 
 cd /work/home/panada/insar/proc/alos2_stack_NEW
 
-${ISCE_STACK}/alosStack/create_cmds.py \
-  -stack_par alosStack.xml
+${ISCE_STACK}/alosStack/create_cmds.py -stack_par alosStack.xml
 
-# 仅从 estimate_slc_offset.py 命令中删除 WBD相关参数
+# 从 cmd_1.sh 的 estimate_slc_offset.py 删除 -wbd/-dem/-use_wbd_offset
 perl -0pi -e '
 s{
   (\bestimate_slc_offset\.py[^\n]*?)
@@ -377,48 +358,27 @@ s{
 }gx
 ' cmd_1.sh
 
-echo "=== Check offset command ==="
-grep -n "estimate_slc_offset.py" cmd_1.sh
-```
-
-注意：`create_cmds.py` 只生成 `cmd_1.sh`、`cmd_2.sh`、`cmd_3.sh` 等处理命令；它不会生成 `dates/` 和 `baseline/`。下一步必须先跑阶段 0，把原始 ALOS-2 数据读入 ISCE 工程。
-
-检查 `cmd_1.sh` 不要有 `-use_wbd_offset`：
-
-```bash
 grep -n "estimate_slc_offset\|use_wbd_offset" cmd_1.sh
 ```
 
-正确命令应该类似：
-```bash
-estimate_slc_offset.py \
--idir dates \
--ref_date 240128 \
--sec_date ${dates2[i]}
-```
+---
 
+<a id="sec-2"></a>
 
-## 2. 工程步骤：哪些 Slurm 自动连跑，哪里手动检查
+## 2. 常规处理步骤（含共同前置与【不进行 POT】路线 A）
 
-这一章只讲工程怎么跑。判断规则是：
+总表（标明了**路线 A/B 共用**与**路线分叉点**）：
 
-```text
-自动连跑的 Slurm：可以放进 submit_*.sh，用 afterok 自动接下一步。
-必须手动检查：不是一个 Slurm，而是某一组 Slurm 跑完后要停下来检查结果。
-```
-
-总表：
-
-| 阶段 | 自动连跑的 Slurm | 跑完后必须手动检查什么 | 检查通过后 |
+| 阶段 | 所属路线 | 自动连跑的 Slurm | 跑完后必须手动检查什么 |
 |---|---|---|---|
-| 阶段 0 读取数据 | `run_cmd1_pre_offset.slurm` | `dates/`、`baseline/` 是否生成；参考日期是否在 `dates/` 里 | 跑阶段 1 |
-| 阶段 1 几何准备 | `run_offset_array.slurm` -> `run_resample_array.slurm` -> `run_cmd1_tail.slurm` -> `run_geo2rdr_array.slurm` | `cull.off`、`dates_resampled`、`lat/lon/hgt/los`、`rg/az.off` 是否齐全 | 跑阶段 2 |
-| 阶段 2 干涉图/多视 | `run_form_array.slurm` -> `run_mosaic_array.slurm` -> `run_radar_dem_offset.slurm` -> `run_rect_range_offset.slurm` -> `run_diff_array.slurm` -> `run_look_array.slurm` -> `run_look_geom.slurm` | `.cor`、`diff_*.int` 数量是否等于 pair 数；`affine_transform.txt` 是否正常；相干性是否明显异常 | 跑阶段 3 |
-| 阶段 3 电离层检查图 | `run_ion_pairup.slurm` -> `run_ion_unwrap_array.slurm` -> `run_ion_filt_array.slurm` -> `run_ion_prep_array.slurm` -> `run_ion_cal_array.slurm` -> `run_ion_check.slurm` | 必须人工看 `fig_ion/*.tif`，判断是否有坏 pair | 没坏 pair 或修改 pair 列表后，跑阶段 4 |
-| 阶段 4 应用 ion 校正 | `run_ion_ls.slurm` -> `run_ion_correct_array.slurm` | `dates_ion` 是否生成；`diff_*_ori.int` 是否备份；ion 校正是否应用回 `pairs` | 跑阶段 5 |
-| 阶段 5 最终结果 | `run_filt_array.slurm` -> `run_unwrap_array.slurm` -> `run_geocode_array.slurm` -> `run_geocode_los.slurm` -> `mintpy/run_mintpy_load.slurm` -> `mintpy/run_mintpy_all.slurm` | `filt_*.int`、`.unw`、`.geo`、MintPy `.h5` 是否生成；unwrap/MintPy 结果是否合理 | 归档和可视化 |
-
-换句话说：**先单独跑一次阶段 0；之后手动运行 5 个 `submit_*.sh`，每个 `submit_*.sh` 里面自动提交一串 `run_*.slurm`；每串跑完后你人工检查一次。**
+| **阶段 0 读取数据** | **A/B 共用** | `run_cmd1_pre_offset.slurm` | `dates/`、`baseline/` 是否生成；参考日期是否在 `dates/` 里 |
+| **阶段 1 几何准备** | **A/B 共用** | `run_offset_array` → `run_resample_array` → `run_cmd1_tail` → `run_geo2rdr_array` | `cull.off`、`dates_resampled/*.slc`、`lat/lon/hgt/los`、`rg/az.off` 是否齐全 |
+| **阶段 2 干涉/多视/几何** | **A/B 共用** | `pair_up.py` → `form` → `mosaic` → `radar_dem_offset` → `rect_range_offset` → `diff` → `look` → `look_geom` | `rg_rect.off`、`diff_*_8rlks_12alks.int`、`.cor`、`8rlks_12alks.{lat,lon,wbd}` 齐全 |
+| **2.4.1 批量相位+相干导出** | **仅路线 A1 终点** | `run_geo_phase_coh_array.slurm` | 各 pair 生成 `geo_raw_wrapped_phase_*_wbdmask.tif` 与 `geo_coherence_*_wbdmask.tif` |
+| **阶段 3 电离层检查图** | **仅路线 A2** | `ion_pairup` → `subband/unwrap/filt/prep/cal` → `ion_check` | 人工看 `fig_ion/*.tif`，记录坏 pair |
+| **阶段 4 应用 ion 校正** | **仅路线 A2** | `run_ion_ls` → `run_ion_correct_array` | `dates_ion` 生成、`diff_*_ori.int` 备份 |
+| **阶段 5 解缠与 MintPy** | **仅路线 A2** | `filt` → `unwrap` → `geocode` → `geocode_los` → `mintpy` | `.unw`、`.geo`、MintPy `.h5` 合理 |
+| **第 5–6 节 POT 获取与精配准** | **仅路线 B** | `submit_pot_fullscene.sh` → `submit_pot_coreg_and_ifg.sh` | POT 偏移图、T0 复现 RMS=0、W000 vs Wxxx 干涉/相干/梯度对比 |
 
 <a id="sec-2-1"></a>
 
@@ -429,55 +389,25 @@ cd /work/home/panada/insar/proc/alos2_stack_NEW
 
 ls run_offset_array.slurm run_resample_array.slurm run_cmd1_tail.slurm run_geo2rdr_array.slurm
 ls run_form_array.slurm run_mosaic_array.slurm run_radar_dem_offset.slurm run_rect_range_offset.slurm run_diff_array.slurm run_look_array.slurm run_look_geom.slurm
-ls run_ion_pairup.slurm run_ion_unwrap_array.slurm run_ion_filt_array.slurm run_ion_prep_array.slurm run_ion_cal_array.slurm run_ion_check.slurm run_ion_ls.slurm run_ion_correct_array.slurm
-ls run_filt_array.slurm run_unwrap_array.slurm run_geocode_array.slurm run_geocode_los.slurm
-ls mintpy/run_mintpy_load.slurm mintpy/run_mintpy_all.slurm
+# 仅路线 A2 需要检查以下两行：
+ls run_ion_pairup.slurm run_ion_unwrap_array.slurm run_ion_filt_array.slurm run_ion_prep_array.slurm run_ion_cal_array.slurm run_ion_check.slurm run_ion_ls.slurm run_ion_correct_array.slurm 2>/dev/null || true
+ls run_filt_array.slurm run_unwrap_array.slurm run_geocode_array.slurm run_geocode_los.slurm mintpy/run_mintpy_load.slurm mintpy/run_mintpy_all.slurm 2>/dev/null || true
 ```
-
-如果有文件不存在，先检查旧工程是否复制完整。
 
 <a id="sec-2-2"></a>
 
-### 2.2 阶段 0：读取数据，生成 dates/baseline
+### 2.2 阶段 0：读取数据，生成 `dates/` 与 `baseline/`（A/B 共用）
 
-意义：
-
-```text
-把 data directory 里的 ALOS-2 原始数据读进 ISCE 工程，生成 dates/、baseline/ 等基础目录。
-```
-
-这一步必须在 offset/resample 之前跑。你刚才遇到的：
-
-```text
-Exception: cannot get reference date 230127 from the data list
-find: dates: No such file or directory
-```
-
-就是因为跳过了这一段。不是少建一个空目录，而是少跑了 `cmd_1.sh` 前半段的 `read_data.py` 等命令。
-
-从 `cmd_1.sh` 里提取 offset 之前的命令：
+提取 `cmd_1.sh` 中 offset 之前的读数据命令并提交：
 
 ```bash
 cd /work/home/panada/insar/proc/alos2_stack_NEW
 
-awk '
-/^# estimate SLC offsets$/ {exit}
-{print}
-' cmd_1.sh > run_cmd1_pre_offset.sh
-
+awk '/^# estimate SLC offsets$/ {exit} {print}' cmd_1.sh > run_cmd1_pre_offset.sh
 chmod +x run_cmd1_pre_offset.sh
 bash -n run_cmd1_pre_offset.sh
-```
 
-创建 Slurm：
-
-```bash
-nano run_cmd1_pre_offset.slurm
-```
-
-写入：
-
-```bash
+cat <<'EOF' > run_cmd1_pre_offset.slurm
 #!/bin/bash
 #SBATCH --job-name=alos_pre_offset
 #SBATCH --output=%x_%j.log
@@ -487,104 +417,37 @@ nano run_cmd1_pre_offset.slurm
 #SBATCH -p wzhctest
 
 set -e
-
 source /etc/profile
 module purge
 source /work/home/panada/env/scons_env/bin/activate
 source /work/home/panada/isce2_env.sh
-
 export ISCE_STACK=/work/home/panada/isce/isce2-main/contrib/stack
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
 
 cd /work/home/panada/insar/proc/alos2_stack_NEW
-
-echo "=== Environment check ==="
-which python3
-python3 --version
-echo "PWD=$PWD"
-
-echo "=== Start pre-offset/read_data step ==="
-date
-
-bash -n run_cmd1_pre_offset.sh
 bash run_cmd1_pre_offset.sh
-
-echo "=== Done pre-offset/read_data step ==="
-date
-
-echo "=== Output check ==="
 find dates -maxdepth 1 -type d | sort
 find baseline -maxdepth 2 -type f | sort | head -50
-```
+EOF
 
-提交：
-
-```bash
 jid_pre=$(sbatch --parsable run_cmd1_pre_offset.slurm)
 echo "pre_offset/read_data job: $jid_pre"
 squeue -j "$jid_pre"
 ```
 
-检查：
-
-```bash
-sacct -j "$jid_pre" --format=JobID,JobName,State,ExitCode,Elapsed,MaxRSS
-cat alos_pre_offset_${jid_pre}.err
-tail -n 100 alos_pre_offset_${jid_pre}.log
-
-find dates -maxdepth 1 -type d | sort
-find baseline -maxdepth 2 -type f | sort | head -50
-ls dates/CHANGE_REF_YYMMDD(改成具体的reference日期）
-```
-
-预期：
-
-```text
-Slurm State = COMPLETED
-ExitCode = 0:0
-dates/ 目录存在
-baseline/ 目录存在
-dates/CHANGE_REF_YYMMDD 存在
-```
-
-如果 `dates/CHANGE_REF_YYMMDD` 不存在，先不要继续阶段 1，回头检查：
-
-```bash
-grep -n "reference date" alosStack.xml
-find /work/home/panada/insar/data/alos2 -maxdepth 1 -type d | sort
-```
+检查通过条件：`sacct -j "$jid_pre"` 为 `COMPLETED 0:0`，且 `dates/` 中已生成全部所需日期目录及 `baseline/`。
 
 <a id="sec-2-3"></a>
 
-### 2.3 阶段 1：几何准备
+### 2.3 阶段 1：几何准备与初配准 SLC（A/B 共用）
 
-意义：
-
-```text
-生成 offset、重采样 SLC、参考日期几何 lat/lon/hgt/los、非参考日期几何 offset。
-```
-
-自动连跑的 Slurm：
-
-```text
-run_offset_array.slurm
-run_resample_array.slurm
-run_cmd1_tail.slurm
-run_geo2rdr_array.slurm
-```
-
-手动创建提交脚本：
+生成初配准多项式偏移 `cull.off`、重采样共同网格单视 SLC（`dates_resampled/`）、参考日期几何 `lat/lon/hgt/los/wbd` 与各辅日期几何偏移 `rg.off/az.off`。
 
 ```bash
-nano submit_01_geometry.sh
-```
-
-写入：
-
-```bash
+cd /work/home/panada/insar/proc/alos2_stack_NEW
+cat <<'EOF' > submit_01_geometry.sh
 #!/bin/bash
 set -euo pipefail
-
 cd /work/home/panada/insar/proc/alos2_stack_NEW
 
 jid_offset=$(sbatch --parsable run_offset_array.slurm)
@@ -596,108 +459,53 @@ echo "offset    $jid_offset"
 echo "resample  $jid_resample"
 echo "rdr2geo   $jid_tail"
 echo "geo2rdr   $jid_geo2rdr"
-```
+EOF
 
-自动运行：
-
-```bash
 bash submit_01_geometry.sh
 squeue -u panada
 ```
 
-手动检查：
+阶段 1 硬检查（全部通过才能进阶段 2）：
 
 ```bash
-find dates -name cull.off | wc -l
-find dates_resampled -path "*/s1/*.slc" -type f | wc -l
-find dates_resampled -path "*/insar/*_rg.off" -type f | wc -l
-find dates_resampled -path "*/insar/*_az.off" -type f | wc -l
-find dates_resampled/(改为reference的日期）/insar -name "*lat*" -o -name "*lon*" -o -name "*hgt*" -o -name "*los*"
-```
-
-预期：
-
-```text
-cull.off 数量 = 非参考日期数量
-*_rg.off 数量 = 非参考日期数量
-*_az.off 数量 = 非参考日期数量
-参考日期 insar 目录下有 lat/lon/hgt/los/wbd
+REF=230505  # 改为本次 NEW_REF
+find dates -name cull.off | wc -l                           # 应 = 非参考日期数
+find dates_resampled -path "*/s1/*.slc" -type f | wc -l     # 应 = 总日期数（不含子带时）
+find dates_resampled -path "*/insar/*_rg.off" -type f | wc -l   # 应 = 非参考日期数
+find dates_resampled -path "*/insar/*_az.off" -type f | wc -l   # 应 = 非参考日期数
+find dates_resampled/${REF}/insar -name "*lat*" -o -name "*lon*" -o -name "*hgt*" -o -name "*los*"
 ```
 
 <a id="sec-2-4"></a>
 
+### 2.4 阶段 2：干涉图、多视、几何多视（A/B 共用）
 
+> **为什么路线 B（POT 精配准）也需要先跑完 2.4？**
+> 因为 POT 精配准之后的第八步需要 `dates_resampled/<sec>/insar/<sec>_2rlks_3alks_rg_rect.off`（去平地+地形相位）以及 `dates_resampled/<REF>/insar/<REF>_8rlks_12alks.{lat,lon,wbd}`（陆地掩膜与地理编码），这些正是在 2.4 生成的。
 
-
-
-
-### 2.4 阶段 2：干涉图、多视、几何多视
-
-意义：
-
-```text
-把 dates/ 和 dates_resampled/ 组织成 pairs/，形成干涉图，做 mosaic，估计 radar/DEM affine，修正 range offset，生成差分干涉图和相干性。
-```
-
-进入 2.4 前必须先通过 2.3 硬检查：
+1. 先按本次 `REF` 和 `PAIRS` 运行 `pair_up.py`（自动从 `run_form_array.slurm` 读取 `insarpair`，无需手敲长列表）：
 
 ```bash
+source /work/home/panada/env/scons_env/bin/activate
+source /work/home/panada/isce2_env.sh
 cd /work/home/panada/insar/proc/alos2_stack_NEW
 
-find dates_resampled -path "*/s1/*.slc" -type f | wc -l
-find dates_resampled -path "*/insar/*_rg.off" -type f | wc -l
-find dates_resampled -path "*/insar/*_az.off" -type f | wc -l
-find dates_resampled/230127（更改为reference）/insar -name "*lat*" -o -name "*lon*" -o -name "*hgt*" -o -name "*los*"
-```
-
-只有 `dates_resampled` 存在，并且 `rg.off / az.off / lat / lon / hgt / los` 都存在，才能进入 2.4。
-
-2.4 的正确顺序：
-
-| 顺序 | 步骤 | 脚本 / 命令 | 自动/手动 | 作用 | 检查 |
-|---|---|---|---|---|---|
-| 2.4.1 | pair up | `pair_up.py` | 自动前置 | 把 `dates/` 和 `dates_resampled/` 按 pair 组织到 `pairs/日期-日期/`，生成 `f1_0740/s1/*.slc` | `find pairs -path "*/f1_0740/*" -type f \| wc -l` 应大于 0 |
-| 2.4.2 | form interferogram | `run_form_array.slurm` | 自动，按 pair | 形成每个 pair 的初始干涉图和振幅图 | `find pairs -path "*/f1_0740/*" -type f \| grep -E "\.int$\|\.amp$" \| wc -l` = pair 数 × 2 |
-| 2.4.3 | mosaic interferogram | `run_mosaic_array.slurm` | 自动，按 pair | 把 frame/swath 干涉图整理到 pair 的 `insar/` 目录 | `find pairs -path "*/insar/*_2rlks_3alks.int" -type f \| wc -l` = pair 数 |
-| 2.4.4 | radar DEM offset | `run_radar_dem_offset.slurm` | 自动，单任务 | 估计雷达坐标和 DEM 几何之间的 affine 关系 | `cat dates_resampled/230127/insar/affine_transform.txt` |
-| 2.4.5 | rectify range offset | `run_rect_range_offset.slurm` | 自动，按 dates2，不是按 pair | 用 affine 修正每个非参考日期的 range offset | `find dates_resampled -path "*/insar/*_rg_rect.off" -type f \| wc -l` = dates2 数 |
-| 2.4.6 | diff interferogram | `run_diff_array.slurm` | 自动，按 pair | 生成差分干涉图 | `find pairs -path "*/insar/diff_*_8rlks_12alks.int" -type f \| wc -l` = pair 数 |
-| 2.4.7 | look/coherence | `run_look_array.slurm` | 自动，按 pair | 多视并生成相干性 | `find pairs -path "*/insar/*_8rlks_12alks.cor" -type f \| wc -l` = pair 数 |
-| 2.4.8 | look geometry | `run_look_geom.slurm` | 自动，单任务 | 把 lat/lon/hgt/los/wbd 多视到 8rlks/12alks | `ls dates_resampled/230127/insar/230127_8rlks_12alks.{lat,lon,hgt,los,wbd}` |
-
-Slurm 限制规则：
-
-```text
-wzhctest 当前出现过 QOSMaxSubmitJobPerUserLimit，约等于同一时刻最多 20 个提交任务。
-#SBATCH --array=0-20%8 虽然最多同时跑 8 个，但仍然一次提交 21 个 array task，会被拒绝。
-凡是 array 任务数大于 19，都要分块提交：0-18，然后 19-最后。
-```
-
-手动先跑 `pair_up.py`（需要修改ref_date和pairs）：
-
-```bash
-cd /work/home/panada/insar/proc/alos2_stack_NEW
-
+REF=230505
+PAIRS=($(grep "^insarpair=" run_form_array.slurm | sed 's/.*=(//; s/).*//'))
 /work/home/panada/isce/isce2-main/contrib/stack/alosStack/pair_up.py \
   -idir1 dates \
   -idir2 dates_resampled \
   -odir pairs \
-  -ref_date 230127 \
-  -pairs 220114-221118 220114-221230 220114-230127 220114-230310 220114-230421 220114-230505 221118-221230 221118-230127 221118-230310 221118-230421 221118-230505 221230-230127 221230-230310 221230-230421 221230-230505 230127-230310 230127-230421 230127-230505 230310-230421 230310-230505 230421-230505
+  -ref_date "${REF}" \
+  -pairs "${PAIRS[@]}"
 
-find pairs/220114-221118 -maxdepth 5 -type f -o -type l | sort | head -120
-find pairs -path "*/f1_0740/*" -type f | wc -l
+ls -d pairs/*/f1_*/s1
 ```
 
-确认 `pairs/*/f1_0740/s1/*.slc` 出现后，再创建自动脚本，从 form 跑到 look_geom：
+2. 运行分块提交脚本 `submit_02_pairs_chunked.sh`（自动规避 `QOSMaxSubmitJobPerUserLimit=20` 限制）：
 
 ```bash
-nano submit_02_pairs_chunked.sh
-```
-
-写入：
-
-```bash
+cat <<'EOF' > submit_02_pairs_chunked.sh
 #!/bin/bash
 set -euo pipefail
 
@@ -706,537 +514,223 @@ cd /work/home/panada/insar/proc/alos2_stack_NEW
 PAIR_CHUNK_SIZE=19
 PAIR_MAX_RUNNING=8
 DATE_MAX_RUNNING=3
-QOS_WAIT=90
+QOS_WAIT=30
 
 get_count_from_array () {
-  local file=$1
-  local name=$2
-  grep "^${name}=" "$file" | sed 's/.*=(//; s/).*//' | wc -w
+  grep "^${2}=" "$1" | sed 's/.*=(//; s/).*//' | wc -w
 }
 
 wait_job () {
-  local jid=$1
-  local label=$2
-
+  local jid=$1 label=$2
   echo "waiting $label $jid"
-
-  while squeue -j "$jid" -h | grep -q .; do
-    sleep 30
-  done
-
+  while squeue -j "$jid" -h | grep -q .; do sleep 20; done
   sacct -j "$jid" --format=JobID,JobName,State,ExitCode,Elapsed,MaxRSS
-
   if sacct -j "$jid" --format=State -n | grep -E "FAILED|CANCELLED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL" >/dev/null; then
     echo "ERROR: $label failed: $jid"
     exit 1
   fi
-
-  echo "wait ${QOS_WAIT}s for QOS submit quota release"
   sleep "$QOS_WAIT"
 }
 
 submit_pair_chunks () {
-  local script=$1
-  local label=$2
-
-  local pair_count
-  pair_count=$(get_count_from_array "$script" insarpair)
+  local script=$1 label=$2
+  local pair_count=$(get_count_from_array "$script" insarpair)
   local last_index=$((pair_count - 1))
-
-  echo "=== $label ==="
-  echo "PAIR_COUNT=$pair_count LAST_INDEX=$last_index"
-
+  echo "=== $label (count=$pair_count) ==="
   local start=0
   while [ "$start" -le "$last_index" ]; do
     local end=$((start + PAIR_CHUNK_SIZE - 1))
     [ "$end" -gt "$last_index" ] && end="$last_index"
-
     local n=$((end - start + 1))
     local conc="$PAIR_MAX_RUNNING"
     [ "$n" -lt "$conc" ] && conc="$n"
-
-    local jid
-    jid=$(sbatch --parsable --array=${start}-${end}%${conc} "$script")
+    local jid=$(sbatch --parsable --array=${start}-${end}%${conc} "$script")
     echo "$label ${start}-${end}%${conc} $jid"
     wait_job "$jid" "$label ${start}-${end}%${conc}"
-
     start=$((end + 1))
   done
 }
 
 submit_dates2_array () {
-  local script=$1
-  local label=$2
-
-  local date_count
-  date_count=$(get_count_from_array "$script" dates2)
+  local script=$1 label=$2
+  local date_count=$(get_count_from_array "$script" dates2)
   local last_index=$((date_count - 1))
-
-  echo "=== $label ==="
-  echo "DATES2_COUNT=$date_count LAST_INDEX=$last_index"
-
   local conc="$DATE_MAX_RUNNING"
   [ "$date_count" -lt "$conc" ] && conc="$date_count"
-
-  local jid
-  jid=$(sbatch --parsable --array=0-${last_index}%${conc} "$script")
+  local jid=$(sbatch --parsable --array=0-${last_index}%${conc} "$script")
   echo "$label 0-${last_index}%${conc} $jid"
   wait_job "$jid" "$label"
 }
 
 submit_pair_chunks run_form_array.slurm form
 submit_pair_chunks run_mosaic_array.slurm mosaic
-
-echo "=== radar dem offset ==="
 jid_rdrdem=$(sbatch --parsable run_radar_dem_offset.slurm)
 echo "rdrdem $jid_rdrdem"
 wait_job "$jid_rdrdem" rdrdem
-
 submit_dates2_array run_rect_range_offset.slurm rect
 submit_pair_chunks run_diff_array.slurm diff
 submit_pair_chunks run_look_array.slurm look
-
-echo "=== look geom ==="
 jid_geom=$(sbatch --parsable run_look_geom.slurm)
 echo "lookgeom $jid_geom"
 wait_job "$jid_geom" lookgeom
-
 echo "=== submit_02_pairs_chunked done ==="
 date
-```
+EOF
 
-运行：
-
-```bash
 chmod +x submit_02_pairs_chunked.sh
 bash -n submit_02_pairs_chunked.sh
 nohup bash submit_02_pairs_chunked.sh > submit_02_pairs_chunked.log 2>&1 &
 tail -f submit_02_pairs_chunked.log
 ```
 
-2.4 完成后检查：
+阶段 2 验收：
 
 ```bash
-find pairs -path "*/insar/*_2rlks_3alks.int" -type f | wc -l
-find pairs -path "*/insar/*_2rlks_3alks.amp" -type f | wc -l
+REF=230505
 find dates_resampled -path "*/insar/*_rg_rect.off" -type f | wc -l
 find pairs -path "*/insar/diff_*_8rlks_12alks.int" -type f | wc -l
 find pairs -path "*/insar/*_8rlks_12alks.cor" -type f | wc -l
-cat dates_resampled/230127/insar/affine_transform.txt
-ls -lh dates_resampled/230127/insar/230127_8rlks_12alks.{lat,lon,hgt,los,wbd}
+cat dates_resampled/${REF}/insar/affine_transform.txt
+ls -lh dates_resampled/${REF}/insar/${REF}_8rlks_12alks.{lat,lon,hgt,los,wbd}
 ```
 
-预期：
+**此处为三条路线的正式分叉点：**
+- **路线 A1（不做 POT，只要相位图 + 相干图）**：直接执行下方 `2.4.1`，跑完即结束；
+- **路线 A2（不做 POT，完整电离层 + 解缠 + MintPy）**：继续执行 `2.5` → `2.6` → `2.7`；
+- **路线 B（要做 POT 获取形变 + POT 精配准）**：直接跳到 **第 5 节 → 第 6 节**。
 
-```text
-2rlks int = pair 数
-2rlks amp = pair 数
-rg_rect.off = dates2 数
-8rlks diff int = pair 数
-8rlks cor = pair 数
-affine_transform.txt 存在
-230127_8rlks_12alks lat/lon/hgt/los/wbd 都存在
-```
+---
 
-<a id="sec-2-5"></a>
+<a id="sec-2-4-1"></a>
 
-### 2.4.1 未滤波interferogram 地理编码(更改日期）
+### 2.4.1 【路线 A1 终点】批量地理编码导出缠绕相位与单像元清晰相干图
 
-生成water mask前后的结果
+升级自旧版单对脚本：现在支持**任意数量的 pair 批量串行导出**，同时输出**差分缠绕相位**和**无插值单像元清晰相干图**（`geocode.py -interp_method nearest`，自动识别 `.cor` 的 Band 2，并输出未掩膜版与 `WBD==0` 水体掩膜版）：
 
 ```bash
 cd /work/home/panada/insar/proc/alos2_stack_NEW
-nano run_geo_raw_wrapped_phase.slurm
-```
 
-```bash
+cat <<'EOF' > run_geo_phase_coh_array.slurm
 #!/bin/bash
-#SBATCH --job-name=geo_raw_phase
-#SBATCH --output=%x_%j.log
-#SBATCH --error=%x_%j.err
+#SBATCH --job-name=geo_phs_coh
+#SBATCH --output=%x_%A_%a.log
+#SBATCH --error=%x_%A_%a.err
 #SBATCH -c 8
+#SBATCH --mem-per-cpu=3G
+#SBATCH --array=0-2%1
 #SBATCH --export=NONE
 #SBATCH -p wzhctest
 
 set -eo pipefail
-
 source /etc/profile
 module purge
 source /work/home/panada/env/scons_env/bin/activate
 source /work/home/panada/isce2_env.sh
-
 export ISCE_STACK=/work/home/panada/isce/isce2-main/contrib/stack
-export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
-
-# ============================================================
-# User parameters
-# ============================================================
+export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-8}
 
 ROOT=/work/home/panada/insar/proc/alos2_stack_NEW
-
-PAIR=231105-240128
-REF=240128
-
+REF=230505
+PAIRS=($(grep "^insarpair=" "${ROOT}/run_form_array.slurm" | sed 's/.*=(//; s/).*//'))
+PAIR=${PAIRS[$SLURM_ARRAY_TASK_ID]}
 NRLKS=8
 NALKS=12
-
 DEM=/work/home/panada/insar/data/dem/dem_aw3d30.dem.wgs84
-
-# ============================================================
-# File paths
-# ============================================================
 
 PAIR_INSAR=${ROOT}/pairs/${PAIR}/insar
 REF_TRACK=${ROOT}/dates_resampled/${REF}/${REF}.track.xml
-
 INT_NAME=diff_${PAIR}_${NRLKS}rlks_${NALKS}alks.int
-INT_PATH=${PAIR_INSAR}/${INT_NAME}
-
-WBD_NAME=${REF}_${NRLKS}rlks_${NALKS}alks.wbd
+COR_NAME=${PAIR}_${NRLKS}rlks_${NALKS}alks.cor
 WBD_DIR=${ROOT}/dates_resampled/${REF}/insar
-WBD_PATH=${WBD_DIR}/${WBD_NAME}
+WBD_NAME=${REF}_${NRLKS}rlks_${NALKS}alks.wbd
 
-INT_GEO=${INT_PATH}.geo
-INT_GEO_VRT=${INT_GEO}.vrt
-
-WBD_GEO=${WBD_PATH}.geo
-WBD_GEO_VRT=${WBD_GEO}.vrt
-
-OUT_RAW=${PAIR_INSAR}/geo_raw_wrapped_phase_${PAIR}.tif
-
-OUT_MASK=${PAIR_INSAR}/geo_raw_wrapped_phase_${PAIR}_wbdmask_v2.tif
-
-echo "============================================================"
-echo "PAIR          = ${PAIR}"
-echo "REFERENCE     = ${REF}"
-echo "LOOKS         = ${NRLKS} range / ${NALKS} azimuth"
-echo "INTERFEROGRAM = ${INT_PATH}"
-echo "WATER MASK    = ${WBD_PATH}"
-echo "OUTPUT RAW    = ${OUT_RAW}"
-echo "OUTPUT MASKED = ${OUT_MASK}"
-echo "============================================================"
-
-# ============================================================
-# Check required files
-# ============================================================
-
-echo "=== Check required files ==="
-
-required_files=(
-    "${INT_PATH}"
-    "${INT_PATH}.xml"
-    "${INT_PATH}.vrt"
-    "${WBD_PATH}"
-    "${WBD_PATH}.xml"
-    "${WBD_PATH}.vrt"
-    "${REF_TRACK}"
-    "${DEM}"
-    "${DEM}.xml"
-    "${DEM}.vrt"
-)
-
-for f in "${required_files[@]}"; do
-    if [ ! -f "$f" ]; then
-        echo "ERROR: required file not found:"
-        echo "$f"
-        exit 1
-    fi
-done
-
-ls -lh \
-    "${INT_PATH}" \
-    "${INT_PATH}.xml" \
-    "${INT_PATH}.vrt" \
-    "${WBD_PATH}" \
-    "${WBD_PATH}.xml" \
-    "${WBD_PATH}.vrt" \
-    "${REF_TRACK}" \
-    "${DEM}"
-
-# ============================================================
-# Step 1: Geocode raw unfiltered differential interferogram
-#
-# Run inside the interferogram directory because this version
-# of geocode.py opens the VRT using its basename.
-# ============================================================
-
-echo "=== Step 1: Geocode raw unfiltered interferogram ==="
-date
-
-cd "${PAIR_INSAR}"
-
-${ISCE_STACK}/alosStack/geocode.py \
-    -ref_date_stack_track "${REF_TRACK}" \
-    -dem "${DEM}" \
-    -input "${INT_NAME}" \
-    -nrlks "${NRLKS}" \
-    -nalks "${NALKS}"
-
-if [ ! -f "${INT_GEO}" ]; then
-    echo "ERROR: geocoded interferogram not generated:"
-    echo "${INT_GEO}"
-    exit 1
-fi
-
-if [ ! -f "${INT_GEO_VRT}" ]; then
-    echo "ERROR: geocoded interferogram VRT not generated:"
-    echo "${INT_GEO_VRT}"
-    exit 1
-fi
-
-# ============================================================
-# Step 2: Geocode water-body mask
-#
-# Run inside the WBD directory for the same basename/VRT reason.
-# Nearest-neighbour interpolation preserves mask classes.
-# ============================================================
-
-echo "=== Step 2: Geocode water mask ==="
-date
-
-cd "${WBD_DIR}"
-
-${ISCE_STACK}/alosStack/geocode.py \
-    -ref_date_stack_track "${REF_TRACK}" \
-    -dem "${DEM}" \
-    -input "${WBD_NAME}" \
-    -interp_method nearest \
-    -nrlks "${NRLKS}" \
-    -nalks "${NALKS}"
-
-if [ ! -f "${WBD_GEO}" ]; then
-    echo "ERROR: geocoded WBD not generated:"
-    echo "${WBD_GEO}"
-    exit 1
-fi
-
-if [ ! -f "${WBD_GEO_VRT}" ]; then
-    echo "ERROR: geocoded WBD VRT not generated:"
-    echo "${WBD_GEO_VRT}"
-    exit 1
+if [ ! -f "${WBD_DIR}/${WBD_NAME}.geo.vrt" ]; then
+  cd "${WBD_DIR}"
+  ${ISCE_STACK}/alosStack/geocode.py \
+    -ref_date_stack_track "${REF_TRACK}" -dem "${DEM}" \
+    -input "${WBD_NAME}" -interp_method nearest \
+    -nrlks "${NRLKS}" -nalks "${NALKS}"
 fi
 
 cd "${PAIR_INSAR}"
+${ISCE_STACK}/alosStack/geocode.py \
+  -ref_date_stack_track "${REF_TRACK}" -dem "${DEM}" \
+  -input "${INT_NAME}" -interp_method nearest \
+  -nrlks "${NRLKS}" -nalks "${NALKS}"
 
-# ============================================================
-# Inspect WBD values
-#
-# WBD is Byte:
-#   0   = land
-#   254 = original signed -2, invalid/outside
-#   255 = original signed -1, water or NoData
-#
-# Therefore only B == 0 is retained.
-# ============================================================
+${ISCE_STACK}/alosStack/geocode.py \
+  -ref_date_stack_track "${REF_TRACK}" -dem "${DEM}" \
+  -input "${COR_NAME}" -interp_method nearest \
+  -nrlks "${NRLKS}" -nalks "${NALKS}"
 
-echo "=== Geocoded WBD statistics ==="
+python3 - "${INT_NAME}.geo.vrt" "${COR_NAME}.geo.vrt" "${WBD_DIR}/${WBD_NAME}.geo.vrt" "${PAIR}" <<'PY'
+import sys, numpy as np
+from osgeo import gdal
 
-gdalinfo -stats "${WBD_GEO_VRT}" |
-    grep -E \
-    "Size is|Type=|NoData|STATISTICS_MINIMUM|STATISTICS_MAXIMUM|STATISTICS_MEAN" \
-    || true
+int_vrt, cor_vrt, wbd_vrt, pair = sys.argv[1:5]
+NODATA = -9999.0
 
-# ============================================================
-# Step 3: Create unmasked wrapped-phase GeoTIFF
-#
-# This output keeps both land and water wherever the complex
-# interferogram is nonzero.
-#
-# Phase unit: radians
-# Range: approximately -pi to +pi
-# ============================================================
+int_ds = gdal.Open(int_vrt)
+cor_ds = gdal.Open(cor_vrt)
+wbd_ds = gdal.Open(wbd_vrt)
+gt, proj = int_ds.GetGeoTransform(), int_ds.GetProjection()
+nx, ny = int_ds.RasterXSize, int_ds.RasterYSize
 
-echo "=== Step 3: Create unmasked raw wrapped phase ==="
-date
+z = int_ds.GetRasterBand(1).ReadAsArray()
+c_band = 2 if cor_ds.RasterCount >= 2 else 1
+c = cor_ds.GetRasterBand(c_band).ReadAsArray().astype(np.float32)
+w = wbd_ds.GetRasterBand(1).ReadAsArray()
+int_ds = cor_ds = wbd_ds = None
 
-gdal_calc.py \
-    -A "${INT_GEO_VRT}" \
-    --calc="where(abs(A)>0,angle(A),-9999)" \
-    --outfile="${OUT_RAW}" \
-    --type=Float32 \
-    --NoDataValue=-9999 \
-    --co="COMPRESS=DEFLATE" \
-    --co="TILED=YES" \
-    --overwrite
+valid_z = np.isfinite(z.real) & np.isfinite(z.imag) & (np.abs(z) > 0)
+valid_c = np.isfinite(c) & (c > 0) & (c <= 1.0001)
+land = (w == 0)
 
-if [ ! -f "${OUT_RAW}" ]; then
-    echo "ERROR: unmasked phase GeoTIFF not generated:"
-    echo "${OUT_RAW}"
-    exit 1
-fi
+def save_tif(name, arr):
+    ds = gdal.GetDriverByName("GTiff").Create(
+        name, nx, ny, 1, gdal.GDT_Float32,
+        options=["TILED=YES", "COMPRESS=DEFLATE", "PREDICTOR=3"])
+    ds.SetGeoTransform(gt); ds.SetProjection(proj)
+    b = ds.GetRasterBand(1); b.SetNoDataValue(NODATA); b.WriteArray(arr); b.FlushCache()
+    ds = None
 
-# ============================================================
-# Step 4: Create water-masked wrapped-phase GeoTIFF
-#
-# Keep only:
-#   valid complex interferogram pixels
-#   AND WBD value exactly equal to 0 (land)
-#
-# Mask:
-#   water
-#   invalid WBD areas
-#   missing interferogram pixels
-# ============================================================
+save_tif(f"geo_raw_wrapped_phase_{pair}.tif",         np.where(valid_z,        np.angle(z),    NODATA).astype(np.float32))
+save_tif(f"geo_raw_wrapped_phase_{pair}_wbdmask.tif", np.where(valid_z & land, np.angle(z),    NODATA).astype(np.float32))
+save_tif(f"geo_coherence_{pair}.tif",                 np.where(valid_c,        np.clip(c,0,1), NODATA).astype(np.float32))
+save_tif(f"geo_coherence_{pair}_wbdmask.tif",         np.where(valid_c & land, np.clip(c,0,1), NODATA).astype(np.float32))
 
-echo "=== Step 4: Create water-masked raw wrapped phase ==="
-date
+lc = c[valid_c & land]
+print(f"{pair}: cor_band={c_band}, land_px={lc.size}, coh mean={lc.mean():.4f}, med={np.median(lc):.4f}, >0.2={(lc>=0.2).mean():.3f}, >0.3={(lc>=0.3).mean():.3f}")
+PY
+EOF
 
-gdal_calc.py \
-    -A "${INT_GEO_VRT}" \
-    -B "${WBD_GEO_VRT}" \
-    --calc="where(logical_and(abs(A)>0,B==0),angle(A),-9999)" \
-    --outfile="${OUT_MASK}" \
-    --type=Float32 \
-    --NoDataValue=-9999 \
-    --co="COMPRESS=DEFLATE" \
-    --co="TILED=YES" \
-    --overwrite
-
-if [ ! -f "${OUT_MASK}" ]; then
-    echo "ERROR: water-masked phase GeoTIFF not generated:"
-    echo "${OUT_MASK}"
-    exit 1
-fi
-
-# ============================================================
-# Step 5: Verify outputs
-# ============================================================
-
-echo "=== Generated files ==="
-
-ls -lh \
-    "${INT_GEO}" \
-    "${INT_GEO}.xml" \
-    "${INT_GEO}.vrt" \
-    "${WBD_GEO}" \
-    "${WBD_GEO}.xml" \
-    "${WBD_GEO}.vrt" \
-    "${OUT_RAW}" \
-    "${OUT_MASK}"
-
-echo "=== Unmasked phase statistics ==="
-
-gdalinfo -stats "${OUT_RAW}" |
-    grep -E \
-    "Size is|Coordinate System|Band |Type=|NoData|STATISTICS_MINIMUM|STATISTICS_MAXIMUM|STATISTICS_MEAN|STATISTICS_VALID_PERCENT" \
-    || true
-
-echo "=== Water-masked phase statistics ==="
-
-gdalinfo -stats "${OUT_MASK}" |
-    grep -E \
-    "Size is|Coordinate System|Band |Type=|NoData|STATISTICS_MINIMUM|STATISTICS_MAXIMUM|STATISTICS_MEAN|STATISTICS_VALID_PERCENT" \
-    || true
-
-echo "============================================================"
-echo "Completed successfully"
-echo
-echo "Unmasked GeoTIFF:"
-echo "${OUT_RAW}"
-echo
-echo "Water-masked GeoTIFF:"
-echo "${OUT_MASK}"
-echo "============================================================"
-
-date
+# 自动按 pair 数量提交（%1 串行，防止写同一个 wbd.geo 冲突）
+n_pairs=$(grep "^insarpair=" run_form_array.slurm | sed 's/.*=(//; s/).*//' | wc -w)
+sbatch --array=0-$((n_pairs - 1))%1 run_geo_phase_coh_array.slurm
 ```
 
-```text
-结果路径
-pairs/231105-240128/insar/geo_raw_wrapped_phase_231105-240128.tif(mask前
-pairs/231105-240128/insar/geo_raw_wrapped_phase_231105-240128_wbdmask.tif（mask后
-```
-
-### 2.5 阶段 3：电离层估计、打包检查图、人工筛查、生成 dates_ion
-
-意义：
-
-```text
-先为当前工程的所有 ion pair 生成电离层检查图 fig_ion。
-把 fig_ion 打包下载到本地人工筛查。
-筛查后只修改坏 pair 列表 EXCLUDE_ION_PAIRS。
-最后自动用保留 pair 跑 ion_ls.py，生成每个日期的电离层相位 dates_ion。
-```
-
-本阶段分成三部分：
-
-```text
-2.5A 不剔除任何 pair，先自动跑到 fig_ion 检查图
-2.5B 打包 fig_ion，下载到本地人工筛查
-2.5C 修改 EXCLUDE_ION_PAIRS，用保留 pair 生成 dates_ion
-```
-
-这一节的设计目标：
-
-```text
-换区域时，不需要手写所有保留 pair。
-前面的 retarget_project.sh 会批量更新 run_ion_array.slurm 里的 ionpair 列表。
-本节脚本会自动读取 run_ion_array.slurm 的 ionpair。
-人工筛查后只需要改 EXCLUDE_ION_PAIRS。
-```
+输出结果（每个 `pairs/<PAIR>/insar/` 下）：
+- `geo_raw_wrapped_phase_<PAIR>_wbdmask.tif`（去平地+去地形后的陆地缠绕相位，$-\pi\sim+\pi$）
+- `geo_coherence_<PAIR>_wbdmask.tif`（单像元清晰陆地相干图，$0\sim 1$）
+- 以及各自不带 `_wbdmask` 的未掩膜版。
 
 ---
 
-#### 2.5A 不剔除前：自动跑到 fig_ion 检查图
+<a id="sec-2-5"></a>
 
-正确顺序：
+### 2.5 【仅路线 A2】阶段 3：电离层估计与人工筛查
 
-```text
-run_ion_pairup.slurm
-run_ion_array.slurm subband
-run_ion_array.slurm unwrap
-run_ion_array.slurm filt
-run_ion_array.slurm prep
-run_ion_array.slurm cal
-run_ion_check.slurm
-```
+> **注意**：仅完整时序网络（连通图且 `ENABLE_SUBBAND=1`）需要运行 2.5–2.7；路线 A1（孤立单对/非连通子网）与路线 B 请跳过。
 
-重要说明：
-
-```text
-ion_unwrap 前必须先跑 subband。
-pair 数超过 19 时，每个 stage 都要分块提交，避免 QOSMaxSubmitJobPerUserLimit。
-这一步先用全部 pair 生成 fig_ion，不在这里剔除。
-```
-
-从 2.5 开头重跑前，先停止残留任务并清理旧的 ion 半成品：
+#### 2.5A 不剔除前：自动跑到 `fig_ion` 检查图
 
 ```bash
 cd /work/home/panada/insar/proc/alos2_stack_NEW
-
-squeue -u panada
-ps -u panada -f | grep submit_03 | grep -v grep
-```
-
-如果还有 `submit_03...` 后台脚本，先 `kill PID`。如果 `squeue` 中还有 `ion_*` 任务，先 `scancel JOBID`。
-
-清理旧 ion 结果：
-
-```bash
-cd /work/home/panada/insar/proc/alos2_stack_NEW
-
 rm -rf pairs_ion dates_ion fig_ion
-rm -f ion_pairup_*.log ion_pairup_*.err
-rm -f ion_array_*.log ion_array_*.err
-rm -f ion_unwrap_*.log ion_unwrap_*.err
-rm -f ion_filt_*.log ion_filt_*.err
-rm -f ion_prep_*.log ion_prep_*.err
-rm -f ion_cal_*.log ion_cal_*.err
-rm -f ion_check_*.log ion_check_*.err
-```
 
-创建自动分块脚本：
-
-```bash
-nano submit_03_ion_until_check_chunked.sh
-```
-
-写入：
-
-```bash
+cat <<'EOF' > submit_03_ion_until_check_chunked.sh
 #!/bin/bash
 set -euo pipefail
-
 cd /work/home/panada/insar/proc/alos2_stack_NEW
 
 PAIR_CHUNK_SIZE=19
@@ -1248,861 +742,353 @@ get_ion_count () {
 }
 
 wait_job () {
-  local jid=$1
-  local label=$2
-
+  local jid=$1 label=$2
   echo "waiting $label $jid"
-
-  while squeue -j "$jid" -h | grep -q .; do
-    sleep 30
-  done
-
+  while squeue -j "$jid" -h | grep -q .; do sleep 30; done
   sacct -j "$jid" --format=JobID,JobName,State,ExitCode,Elapsed,MaxRSS
-
   if sacct -j "$jid" --format=State -n | grep -E "FAILED|CANCELLED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL" >/dev/null; then
     echo "ERROR: $label failed: $jid"
     exit 1
   fi
-
-  echo "wait ${QOS_WAIT}s for QOS submit quota release"
   sleep "$QOS_WAIT"
 }
 
 submit_stage_chunks () {
-  local stage=$1
-  local label="ion_${stage}"
-
-  local pair_count
-  pair_count=$(get_ion_count)
+  local stage=$1 label="ion_${1}"
+  local pair_count=$(get_ion_count)
   local last_index=$((pair_count - 1))
-
-  echo "=== $label ==="
-  echo "ION_PAIR_COUNT=$pair_count LAST_INDEX=$last_index"
-
   local start=0
   while [ "$start" -le "$last_index" ]; do
     local end=$((start + PAIR_CHUNK_SIZE - 1))
     [ "$end" -gt "$last_index" ] && end="$last_index"
-
     local n=$((end - start + 1))
     local conc="$ION_MAX_RUNNING"
     [ "$n" -lt "$conc" ] && conc="$n"
-
-    local jid
-    jid=$(sbatch --parsable --array=${start}-${end}%${conc} run_ion_array.slurm "$stage")
+    local jid=$(sbatch --parsable --array=${start}-${end}%${conc} run_ion_array.slurm "$stage")
     echo "$label ${start}-${end}%${conc} $jid"
     wait_job "$jid" "$label ${start}-${end}%${conc}"
-
     start=$((end + 1))
   done
 }
 
-echo "=== ion pairup ==="
 jid_pairup=$(sbatch --parsable run_ion_pairup.slurm)
-echo "ion_pairup $jid_pairup"
 wait_job "$jid_pairup" ion_pairup
-
 submit_stage_chunks subband
 submit_stage_chunks unwrap
 submit_stage_chunks filt
 submit_stage_chunks prep
 submit_stage_chunks cal
-
-echo "=== ion check ==="
 jid_check=$(sbatch --parsable run_ion_check.slurm)
-echo "ion_check $jid_check"
 wait_job "$jid_check" ion_check
-
 echo "=== STOP: inspect fig_ion manually ==="
 date
-```
+EOF
 
-运行：
-
-```bash
 chmod +x submit_03_ion_until_check_chunked.sh
-bash -n submit_03_ion_until_check_chunked.sh
 nohup bash submit_03_ion_until_check_chunked.sh > submit_03_ion_until_check_chunked.log 2>&1 &
-tail -f submit_03_ion_until_check_chunked.log
 ```
 
-跑完检查：
-
-```bash
-find pairs_ion -path "*/ion/*" -type f | sort | head -80
-find fig_ion -type f | sort
-find fig_ion -type f | wc -l
-```
-
-如果 `submit_03_ion_until_check_chunked.log` 最后出现：
-
-```text
-=== STOP: inspect fig_ion manually ===
-```
-
-说明 2.5A 正常结束，下一步进入人工筛查。
-
----
-
-#### 2.5B 打包 fig_ion，下载后人工筛查
-
-在服务器上打包检查图：
-
-```bash
-cd /work/home/panada/insar/proc/alos2_stack_NEW
-
-tar -czf fig_ion_${USER}_$(date +%Y%m%d_%H%M%S).tar.gz fig_ion
-ls -lh fig_ion_*.tar.gz
-```
-
-如果你想用固定名字，也可以：
+#### 2.5B 打包 `fig_ion` 下载人工筛查
 
 ```bash
 tar -czf fig_ion_check.tar.gz fig_ion
-ls -lh fig_ion_check.tar.gz
 ```
 
-下载到本地 PowerShell 示例：
+剔除原则：若 `ionosphere` 出现密集彩色条纹或奇点、或 `corrected` 比 `original` 更乱，将对应 pair 记入 `EXCLUDE_ION_PAIRS`。
 
-```powershell
-scp panada@login01:/work/home/panada/insar/proc/alos2_stack_NEW/fig_ion_check.tar.gz D:\noto_NEW\
-```
+#### 2.5C 剔除坏 pair 后运行 `run_ion_ls.slurm`
 
-如果 `login01` 不是你能直接连接的节点，就换成你平时能 `ssh` 的登录节点。
+在 `run_ion_ls.slurm` 中修改 `EXCLUDE_ION_PAIRS=(...)` 与 `-ref_date_stack <NEW_REF>` 后提交，确认 `dates_ion` 下生成的 `filt_ion_*_8rlks_12alks.ion` 数量等于总日期数。
 
-人工筛查每个 pair 的图：
-
-```text
-original   原始差分干涉图
-ionosphere 估计出来的电离层相位
-corrected  按该 pair 的电离层估计校正后的结果
-```
-
-建议保留：
-
-```text
-ionosphere 是相对平滑的长波面
-corrected 比 original 更干净，或至少没有明显变坏
-没有明显奇点、密集条纹、局部强异常
-```
-
-建议剔除：
-
-```text
-ionosphere 出现非常密集的彩色条纹
-ionosphere 有明显汇聚点/奇点
-corrected 比 original 更乱
-corrected 出现局部强条纹或大片异常
-```
-
-筛查结果只记录坏 pair，不删除文件。例如：
-
-```text
-EXCLUDE_ION_PAIRS:
-221230-230127
-230127-230310
-230127-230505
-```
-
----
-
-#### 2.5C 剔除后：用保留 pair 跑 ion_ls，生成 dates_ion
-
-这一步不要手写所有保留 pair。  
-脚本会自动读取 `run_ion_array.slurm` 里的全部 `ionpair`，然后排除 `EXCLUDE_ION_PAIRS` 中的坏 pair。
-
-修改：
-
-```bash
-nano run_ion_ls.slurm
-```
-
-推荐把 `run_ion_ls.slurm` 改成下面这个通用版本。以后换区域时，只需要改 `EXCLUDE_ION_PAIRS=(...)`。
-
-```bash
-#!/bin/bash
-#SBATCH --job-name=ion_ls
-#SBATCH --output=%x_%j.log
-#SBATCH --error=%x_%j.err
-#SBATCH -c 8
-#SBATCH --export=NONE
-#SBATCH -p wzhctest
-
-set -e
-
-source /etc/profile
-module purge
-source /work/home/panada/env/scons_env/bin/activate
-source /work/home/panada/isce2_env.sh
-
-export ISCE_STACK=/work/home/panada/isce/isce2-main/contrib/stack
-export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
-
-cd /work/home/panada/insar/proc/alos2_stack_NEW
-
-# ===== CHANGE AFTER MANUAL ION CHECK =====
-# Put bad ion pairs here. Leave empty if all pairs are used.
-# Example:
-# EXCLUDE_ION_PAIRS=(
-#   221230-230127
-#   230127-230310
-# )
-EXCLUDE_ION_PAIRS=()
-
-# ===== DO NOT EDIT BELOW =====
-ALL_PAIRS=($(grep "^ionpair=" run_ion_array.slurm | sed 's/.*=(//; s/).*//'))
-
-KEEP_PAIRS=()
-for p in "${ALL_PAIRS[@]}"; do
-  skip=0
-  for bad in "${EXCLUDE_ION_PAIRS[@]}"; do
-    if [ "$p" = "$bad" ]; then
-      skip=1
-      break
-    fi
-  done
-
-  if [ "$skip" -eq 0 ]; then
-    KEEP_PAIRS+=("$p")
-  fi
-done
-
-echo "ALL_PAIR_COUNT=${#ALL_PAIRS[@]}"
-echo "EXCLUDE_PAIR_COUNT=${#EXCLUDE_ION_PAIRS[@]}"
-echo "KEEP_PAIR_COUNT=${#KEEP_PAIRS[@]}"
-echo "EXCLUDE_PAIRS: ${EXCLUDE_ION_PAIRS[*]}"
-echo "KEEP_PAIRS: ${KEEP_PAIRS[*]}"
-
-if [ "${#KEEP_PAIRS[@]}" -eq 0 ]; then
-  echo "ERROR: KEEP_PAIRS is empty."
-  exit 1
-fi
-
-rm -rf dates_ion
-
-${ISCE_STACK}/alosStack/ion_ls.py \
-  -idir pairs_ion \
-  -odir dates_ion \
-  -ref_date_stack 230127 \
-  -nrlks1 2 \
-  -nalks1 3 \
-  -nrlks2 4 \
-  -nalks2 4 \
-  -nrlks_ion 32 \
-  -nalks_ion 32 \
-  -interp \
-  -pairs "${KEEP_PAIRS[@]}"
-```
-
-如果人工筛查后没有坏 pair：
-
-```bash
-EXCLUDE_ION_PAIRS=()
-```
-
-如果有坏 pair，就只改这一段：
-
-```bash
-EXCLUDE_ION_PAIRS=(
-  BADPAIR_1
-  BADPAIR_2
-)
-```
-
-例如本次如果要剔除 3 对：
-
-```bash
-EXCLUDE_ION_PAIRS=(
-  221230-230127
-  230127-230310
-  230127-230505
-)
-```
-
-检查脚本：
-
-```bash
-bash -n run_ion_ls.slurm
-grep -n "EXCLUDE_ION_PAIRS\\|ALL_PAIR_COUNT\\|KEEP_PAIR_COUNT\\|-pairs" run_ion_ls.slurm
-```
-
-提交：
-
-```bash
-jid_ion_ls=$(sbatch --parsable run_ion_ls.slurm)
-echo "ion_ls: $jid_ion_ls"
-squeue -u panada
-```
-
-跑完检查：
-
-```bash
-sacct -j $jid_ion_ls --format=JobID,JobName,State,ExitCode,Elapsed,MaxRSS
-cat ion_ls_${jid_ion_ls}.err
-tail -n 150 ion_ls_${jid_ion_ls}.log
-```
-
-重点检查日志：
-
-```text
-ALL_PAIR_COUNT=当前全部 pair 数
-EXCLUDE_PAIR_COUNT=人工剔除 pair 数
-KEEP_PAIR_COUNT=实际用于 ion_ls 的 pair 数
-number of pairs to be used in least squares: KEEP_PAIR_COUNT
-observation matrix rank:
-STEP 3. interpolate ionospheric phase
-```
-
-检查输出：
-
-```bash
-find dates_ion -type f | sort
-find dates_ion -name "filt_ion_*_8rlks_12alks.ion" | wc -l
-```
-
-预期：
-
-```text
-filt_ion_*_8rlks_12alks.ion 数量 = 当前工程日期数量
-```
-
-完成后进入 2.6：应用电离层校正。
 <a id="sec-2-6"></a>
 
+### 2.6 【仅路线 A2】阶段 4：应用电离层校正
 
-### 2.6 阶段 4：应用电离层校正
-
-意义：
-
-```text
-用筛选后的 ion pair 反演各日期 ion，并应用回 pairs 下的差分干涉图。
-```
-
-正确顺序：
-
-```text
-run_ion_ls.slurm
-run_ion_correct_array.slurm
-```
-
-`run_ion_ls.slurm` 是单任务；`run_ion_correct_array.slurm` 按 pair 跑，如果 pair 数超过 19，也要分块提交。
-
-创建自动脚本：
-
-```bash
-nano submit_04_ion_apply_chunked.sh
-```
-
-写入：
-
-```bash
-#!/bin/bash
-set -euo pipefail
-
-cd /work/home/panada/insar/proc/alos2_stack_NEW
-
-PAIR_CHUNK_SIZE=19
-ION_MAX_RUNNING=4
-QOS_WAIT=90
-
-get_ion_count () {
-  grep "^ionpair=" "$1" | sed 's/.*=(//; s/).*//' | wc -w
-}
-
-wait_job () {
-  local jid=$1
-  local label=$2
-
-  echo "waiting $label $jid"
-
-  while squeue -j "$jid" -h | grep -q .; do
-    sleep 30
-  done
-
-  sacct -j "$jid" --format=JobID,JobName,State,ExitCode,Elapsed,MaxRSS
-
-  if sacct -j "$jid" --format=State -n | grep -E "FAILED|CANCELLED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL" >/dev/null; then
-    echo "ERROR: $label failed: $jid"
-    exit 1
-  fi
-
-  echo "wait ${QOS_WAIT}s for QOS submit quota release"
-  sleep "$QOS_WAIT"
-}
-
-submit_correct_chunks () {
-  local script=run_ion_correct_array.slurm
-  local label=ion_correct
-  local pair_count
-  pair_count=$(get_ion_count "$script")
-  local last_index=$((pair_count - 1))
-
-  echo "=== $label ==="
-  echo "ION_PAIR_COUNT=$pair_count LAST_INDEX=$last_index"
-
-  local start=0
-  while [ "$start" -le "$last_index" ]; do
-    local end=$((start + PAIR_CHUNK_SIZE - 1))
-    [ "$end" -gt "$last_index" ] && end="$last_index"
-
-    local n=$((end - start + 1))
-    local conc="$ION_MAX_RUNNING"
-    [ "$n" -lt "$conc" ] && conc="$n"
-
-    local jid
-    jid=$(sbatch --parsable --array=${start}-${end}%${conc} "$script")
-    echo "$label ${start}-${end}%${conc} $jid"
-    wait_job "$jid" "$label ${start}-${end}%${conc}"
-
-    start=$((end + 1))
-  done
-}
-
-echo "=== ion least squares ==="
-jid_ls=$(sbatch --parsable run_ion_ls.slurm)
-echo "ion_ls $jid_ls"
-wait_job "$jid_ls" ion_ls
-
-submit_correct_chunks
-
-echo "=== submit_04_ion_apply done ==="
-date
-```
-
-运行：
-
-```bash
-chmod +x submit_04_ion_apply_chunked.sh
-bash -n submit_04_ion_apply_chunked.sh
-nohup bash submit_04_ion_apply_chunked.sh > submit_04_ion_apply_chunked.log 2>&1 &
-tail -f submit_04_ion_apply_chunked.log
-```
-
-检查：
-
-```bash
-find dates_ion -type f | sort | head
-find pairs -path "*/insar/diff_*_8rlks_12alks_ori.int" -type f | wc -l
-```
-
-预期：
-
-```text
-dates_ion 里有每个日期的 ion 文件
-每个 pair 的原始差分干涉图被备份为 *_ori.int
-```
+运行 `submit_04_ion_apply_chunked.sh`（先 `run_ion_ls.slurm`，再按 19 个分块跑 `run_ion_correct_array.slurm`），检查 `pairs/*/insar/diff_*_8rlks_12alks_ori.int` 备份数量等于 pair 数。
 
 <a id="sec-2-7"></a>
 
+### 2.7 【仅路线 A2】阶段 5：滤波、解缠、地理编码、MintPy
 
+运行 `submit_05_final_mintpy_chunked.sh`（`run_filt_array` → `run_unwrap_array` → `run_geocode_array` → `run_geocode_los` → `mintpy/run_mintpy_load` → `mintpy/run_mintpy_all`），检查 `filt_*_msk.unw` 与 `mintpy/geo/geo_velocity.h5`、`geo_timeseries.h5`。
 
-### 2.7 阶段 5：滤波、解缠、地理编码、MintPy
+---
 
-意义：
-
-```text
-滤波、SNAPHU 解缠、地理编码，然后进入 MintPy 时序反演和速度场输出。
-```
-
-正确顺序：
-
-```text
-run_filt_array.slurm
-run_unwrap_array.slurm
-run_geocode_array.slurm
-run_geocode_los.slurm
-mintpy/run_mintpy_load.slurm
-mintpy/run_mintpy_all.slurm
-```
-
-`run_filt_array.slurm / run_unwrap_array.slurm / run_geocode_array.slurm` 都按 pair 跑。如果 pair 数超过 19，必须分块提交。`run_geocode_los.slurm` 和 MintPy 两个脚本是单任务。
-
-创建自动脚本：
-
-```bash
-nano submit_05_final_mintpy_chunked.sh
-```
-
-写入：
-
-```bash
-#!/bin/bash
-set -euo pipefail
-
-cd /work/home/panada/insar/proc/alos2_stack_NEW
-
-PAIR_CHUNK_SIZE=19
-PAIR_MAX_RUNNING=8
-QOS_WAIT=90
-
-get_pair_count () {
-  grep "^insarpair=" "$1" | sed 's/.*=(//; s/).*//' | wc -w
-}
-
-wait_job () {
-  local jid=$1
-  local label=$2
-
-  echo "waiting $label $jid"
-
-  while squeue -j "$jid" -h | grep -q .; do
-    sleep 30
-  done
-
-  sacct -j "$jid" --format=JobID,JobName,State,ExitCode,Elapsed,MaxRSS
-
-  if sacct -j "$jid" --format=State -n | grep -E "FAILED|CANCELLED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL" >/dev/null; then
-    echo "ERROR: $label failed: $jid"
-    exit 1
-  fi
-
-  echo "wait ${QOS_WAIT}s for QOS submit quota release"
-  sleep "$QOS_WAIT"
-}
-
-submit_pair_chunks () {
-  local script=$1
-  local label=$2
-
-  local pair_count
-  pair_count=$(get_pair_count "$script")
-  local last_index=$((pair_count - 1))
-
-  echo "=== $label ==="
-  echo "PAIR_COUNT=$pair_count LAST_INDEX=$last_index"
-
-  local start=0
-  while [ "$start" -le "$last_index" ]; do
-    local end=$((start + PAIR_CHUNK_SIZE - 1))
-    [ "$end" -gt "$last_index" ] && end="$last_index"
-
-    local n=$((end - start + 1))
-    local conc="$PAIR_MAX_RUNNING"
-    [ "$n" -lt "$conc" ] && conc="$n"
-
-    local jid
-    jid=$(sbatch --parsable --array=${start}-${end}%${conc} "$script")
-    echo "$label ${start}-${end}%${conc} $jid"
-    wait_job "$jid" "$label ${start}-${end}%${conc}"
-
-    start=$((end + 1))
-  done
-}
-
-submit_pair_chunks run_filt_array.slurm filt
-submit_pair_chunks run_unwrap_array.slurm unwrap
-submit_pair_chunks run_geocode_array.slurm geocode
-
-echo "=== geocode los ==="
-jid_los=$(sbatch --parsable run_geocode_los.slurm)
-echo "geocode_los $jid_los"
-wait_job "$jid_los" geocode_los
-
-echo "=== mintpy load ==="
-jid_mint_load=$(sbatch --parsable mintpy/run_mintpy_load.slurm)
-echo "mintpy_load $jid_mint_load"
-wait_job "$jid_mint_load" mintpy_load
-
-echo "=== mintpy all ==="
-jid_mint_all=$(sbatch --parsable mintpy/run_mintpy_all.slurm)
-echo "mintpy_all $jid_mint_all"
-wait_job "$jid_mint_all" mintpy_all
-
-echo "=== submit_05_final_mintpy done ==="
-date
-```
-
-运行：
-
-```bash
-chmod +x submit_05_final_mintpy_chunked.sh
-bash -n submit_05_final_mintpy_chunked.sh
-nohup bash submit_05_final_mintpy_chunked.sh > submit_05_final_mintpy_chunked.log 2>&1 &
-tail -f submit_05_final_mintpy_chunked.log
-```
-
-检查：
-
-```bash
-find pairs -path "*/insar/filt_*_8rlks_12alks.int" -type f | wc -l
-find pairs -path "*/insar/filt_*_8rlks_12alks.unw" -type f | wc -l
-find pairs -path "*/insar/filt_*_8rlks_12alks_msk.unw" -type f | wc -l
-find pairs -path "*/insar/*_8rlks_12alks*.geo*" -type f | sort | head
-ls -lh mintpy/*.h5 mintpy/geo/*.h5 2>/dev/null
-```
-
-预期：
-
-```text
-filt int 数量 = pair 数量
-unw 数量 = pair 数量
-msk unw 数量 = pair 数量
-MintPy 生成 timeseries.h5 / velocity.h5 / geo/geo_timeseries.h5 / geo/geo_velocity.h5
-```
-
-注意：`mintpy/run_mintpy_all.slurm` 可能最后绘图报错导致 Slurm 显示 `FAILED`。如果主要 `.h5` 已经生成，科学结果可能已经成功。
 <a id="sec-3"></a>
 
 ## 3. 其它说明
 
 <a id="sec-3-1"></a>
 
-### 3.1 water mask 到底怎么用
+### 3.1 water mask 与 DEM 阴影/叠掩掩膜怎么用
 
-本次 `alosStack.xml` 里有：
-
-```xml
-<property name="water body">/work/home/panada/insar/data/dem/wbd_1_arcsec/asf_watermask_clip.wbd</property>
-<property name="use water body to dertermine number of matching offsets">None</property>
-```
-
-意思是：
-
-```text
-water body 路径仍然提供给 ISCE2 后续步骤使用
-use water body to determine offsets = None，只是关闭 offset 阶段的 water mask 匹配点筛选
-```
-
-所以你会看到水体被掩盖，因为后面的 `rdr2geo / look_geom / unwrap / MintPy` 仍然可能使用 water mask。
-
-常见输出：
-
-```text
-dates_resampled/REF/insar/REF_8rlks_12alks.wbd
-pairs/*/insar/filt_*_8rlks_12alks_msk.unw
-mintpy/waterMask.h5
-```
+1. **water mask（`wbd == 0` 陆地）**：
+   - `alosStack.xml` 中 `use water body to dertermine number of matching offsets = None` 只关闭粗配准匹配点筛查，后续 `rdr2geo / look_geom / 2.4.1 / POT` 仍正常使用 `*_8rlks_12alks.wbd`。
+2. **高分辨率 DEM（如 1 m LiDAR）叠掩/阴影掩膜——必须“后掩膜”，切忌在单视 SLC 阶段清零**：
+   - 不要在单视 SLC 阶段用 `match_visible_mask.tif` 把影像置 `0+0j`：如果 1 m DEM 只覆盖局部测区，未覆盖区（`255`）会被一刀切掉；且未平滑的 1 m DEM 上 `R <= 0` 会挖出大量碎洞，多视和 3×3 梯度滑窗跨洞还会进一步啃碎边缘。
+   - **正确做法**：先用全幅未掩膜 SLC 算出覆盖整个 WBD 陆地（`wbd == 0`）的连续干涉图、相干图和相位梯度；随后在后处理阶段仅剔除明确判为阴影或叠掩的像元（`shadow==1 | layover==1`），保留 DEM 未覆盖区陆地（`*_noshlay`）。
 
 <a id="sec-3-2"></a>
 
-### 3.2 Slurm 核数和并发怎么理解
+### 3.2 Slurm 核数、并发与磁盘配额
 
-建议：
-
-```text
-单个 pair/date 任务：通常 4-16 核够用
-更快的方式：多个 pair/date 并行，而不是一个任务盲目开 64 核
-```
-
-示例：
-
-```bash
-#SBATCH -c 8
-#SBATCH --array=0-13%4
-```
-
-含义：
-
-```text
-每个任务 8 核
-最多同时跑 4 个 array task
-最多占 32 核
-```
-
-你的云服务器允许调用很多 CPU 时，优先增加 `%并发数`，但要注意磁盘 I/O 和存储空间。
+- **QOS 提交上限**：`wzhctest` 分区存在 `QOSMaxSubmitJobPerUserLimit`（约 20 个并发提交任务），array 任务数 > 19 必须分块提交；高内存大文件任务（如单视 SLC 重采样、POT 干涉图）使用 `%1` 串行最稳妥。
+- **磁盘估算**：单景 ALOS-2 单视 SLC 约 `5.7 GB`。若开启 `-subband`，每日期会额外多出 `lower/upper` 约 `11.4 GB`；不需要电离层校正时务必保持 `ENABLE_SUBBAND=0`。
 
 <a id="sec-3-3"></a>
 
 ### 3.3 MintPy / QGIS 结果怎么看
 
-主要结果：
-
-```text
-mintpy/timeseries.h5
-mintpy/velocity.h5
-mintpy/temporalCoherence.h5
-mintpy/geo/geo_timeseries.h5
-mintpy/geo/geo_velocity.h5
-mintpy/geo/geo_temporalCoherence.h5
-mintpy/geo/geo_velocity.kmz
-```
-
-QGIS 中：
-
-```text
-geo_velocity.h5 选择 velocity，看平均形变速率
-geo_timeseries.h5 的 band 是不同日期的累计形变
-单位通常是 m 或 m/year，显示时可乘 100 转 cm 或 cm/year
-```
-
-本次日期 band 对应：
-
-```text
-Band 1 = 20220316
-Band 2 = 20220413
-Band 3 = 20221221
-Band 4 = 20230315
-Band 5 = 20230412
-Band 6 = 20231206
-```
+- **缠绕相位图**（`*_wrapped_phase*.tif`）：QGIS 选**单波段伪彩色**，范围 **`-3.1416 ~ 3.1416`**，循环色带（`Turbo` / `Spectral` / `HSV`），`-9999` 自动透明。
+- **相干性图**（`coherence_8x12_near_geo.tif` / `geo_coherence_*_wbdmask.tif`）：**单波段灰度**或 `Viridis`，范围 **`0 ~ 1`**（或 `0 ~ 0.8` 增强对比度）。
+- **相位梯度图**（`phase_gradient_*_near_geo.tif`）：`range` / `azimuth` 用对称色带（`RdBu`，`-1.5 ~ +1.5`）；`magnitude` 用单向色带（`Inferno` / `Viridis`，`0 ~ 1.5`）。注意地理编码后像素值仍为雷达距离向/方位向导数（`rad/8×12像元`）。
+- **MintPy 结果**：`mintpy/geo/geo_velocity.h5` 看平均速率，`geo_timeseries.h5` 各波段对应各日期累计形变。
 
 <a id="sec-3-4"></a>
 
 ### 3.4 哪些脚本保留但不作为主线
 
-```text
-run_cmd1.slurm
-  直接跑完整 cmd_1.sh，容易某一步失败后连锁失败。保留，不推荐主线使用。
-
-run_ion_array.slurm
-  需要传 subband/unwrap/filt/prep/cal 参数，容易忘。主线用拆开的 ion 脚本。
-
-run_ion_subband_one.slurm
-run_ion_subband_retry.slurm
-run_ion_subband_230412_231206.slurm
-  本次补救单个失败 pair 用，换区域不作为主线。
-
-run_quicklook.slurm
-  Python/PIL 版本，之前因 PIL 缺失失败。
-
-run_quicklook_gdal.slurm
-  可选 quicklook，不影响主流程。
-
-run_smd1.slurm
-  你贴出的内容为空，归档即可。
-```
+- `run_cmd1.slurm`：整段连跑易连锁失败，改用拆分后的阶段 0 + `submit_01_geometry.sh`。
+- `run_quicklook*.slurm`、`run_ion_subband_*.slurm`：仅作为辅助或单对补救脚本归档。
 
 <a id="sec-3-5"></a>
 
 ### 3.5 归档建议
 
-成功跑完后建议保存：
+跑完后建议把 `*.slurm`、`submit_*.sh`、`pot_pair_*.conf`、`alosStack.xml`、`cmd_*.sh`、`*.json` 报告和日志归档备份到 `/work/home/panada/insar/archive/<工程名>/`。
+
+---
+
+<a id="sec-4"></a>
+
+## 4. 包裹干涉相位、相干性与相位梯度说明
+
+1. **去平地效应与地形相位（两者一次性统一去除）**：
+   - 重采样阶段保持 `proc.flatten = False`；
+   - 干涉图生成阶段使用三维轨道 + WGS84 椭球 + AW3D30 DEM 模拟并仿射校正后的斜距偏移 `*_2rlks_3alks_rg_rect.off` 一次性扣除 $\phi_{\text{geom}} = \phi_{\text{flat-earth}} + \phi_{\text{topo}}$：
+     - `ref == geometry_date`：$\exp(-i \cdot g_{\text{sec}} \cdot \frac{4\pi\cdot 2\Delta R}{\lambda})$
+     - `sec == geometry_date`：$\exp(+i \cdot g_{\text{ref}} \cdot \frac{4\pi\cdot 2\Delta R}{\lambda})$
+     - 其余情形：$\exp(+i \cdot (g_{\text{ref}} - g_{\text{sec}}) \cdot \frac{4\pi\cdot 2\Delta R}{\lambda})$
+   - 因此最终 `diff_8rlks_12alks.int`、缠绕相位、相干性与相位梯度**均在去平地和去地形相位之后计算**，且不做 Goldstein 或 Gaussian 滤波（可直接接入后续高斯相位梯度分析，避免二次滤波）。
+2. **两类相干性窗口的区别（避免误判清晰度）**：
+   - **`coherence_8x12_near_geo.tif`（推荐）**：直接在 `8×12` 多视像元上算 $|\sum r s^*|/\sqrt{\sum|r|^2\sum|s|^2}$（等效 **`8×12 = 96` 视**，地面约 `19 m × 26 m`），再用 `-r near` 最近邻投影，颗粒清晰、无模糊；
+   - **`coherence_5x5*.tif`**：在 `8×12` 上再叠 `5×5` 滑窗（等效 **`40×60 = 2,400` 视**，地面约 `93 m × 128 m`），有效平滑尺度接近 POT，若再加 `-r bilinear` 会发糊且数值易被条纹转相压低。
+3. **复数域缠绕相位梯度**：
+   - 先对 `diff_8rlks_12alks.int` 做 `3×3` 复数均值，再用中心复数共轭乘积 $\arg(z_{j+1}z_{j-1}^*)/2$ 求距离向/方位向梯度（避开 $\pm\pi$ 跳变假梯度），再求模 $G=\sqrt{g_r^2+g_a^2}$。分析滑坡时需结合相干图和幅度图共同判读。
+
+---
+
+<a id="sec-5"></a>
+
+## 5. 【路线 B1】全幅多窗口 POT 形变获取（单对与批量替换）
+
+<a id="sec-5-1"></a>
+
+### 5.1 适用场景与核心约定
+
+当像对存在米级同震或大型滑坡位移（超过 ~0.5–1 像元）时，先在**已完成初配准（阶段 1–2）**的两景共同网格单视 SLC 上用 ISCE2 `DenseAmpcor` 测算残余偏移（属于**情况 A**）：
+
+- **输入 SLC 网格**：`dates_resampled/<REF>/f1_<FRAME>/s<SWATH>/<REF>.slc` 与 `dates_resampled/<SEC>/.../<SEC>.slc`（已对齐到共同单视 `CFloat32` 网格）。
+- **网格中心原点（0-based）**：`center0 = 3*max_window//2 + 3*search - 1`（默认 `max_window=128, search=16` 时 `center0=239`），步长 `spacing=8`；通过 `margin = 3*(max_window - W)//2` 使 `W=64/96/128` 严格共用同一套匹配中心 `(center_x.npy, center_y.npy)`。
+- **偏移正号约定**：`DenseAmpcor(ref, sec)` 原生输出，**`OFFSET_SIGN = 辅景对应位置减参考景位置`**（正距离向 = 列号增大，正方位向 = 行号增大），即参考景 $\mathbf x$ 对应初配准辅景 $\mathbf x + \delta$。
+- **质量筛选与平滑**：按统一陆地掩膜（`wbd == 0` 且最大支持区陆地占比 $\ge 0.80$）、`SNR >= 5.0`、搜索范围约束、$\sigma=24$ 单视像元高斯趋势离群剔除（阈值 `2.0 px`）及最大填洞距离 `96 px` 生成 `range/azimuth_offset_filtered_px.tif`。
+
+<a id="sec-5-2"></a>
+
+### 5.2 代码文件清单
+
+| 文件 | 作用 |
+|---|---|
+| `prepare_pot_fullscene.py` | 校验输入、构建共同陆地掩膜与中心坐标、生成 `config.json` 与分块任务表 `manifest.csv` |
+| `run_pot_tile_denseampcor.py` | 按 `task_id` 裁剪局部块并运行 ISCE2 `DenseAmpcor`，写出 `.npz`（已存在块自动跳过，支持断点续跑） |
+| `merge_filter_pot_fullscene.py` | 拼接所有分块、统一 SNR/离群筛选与高斯平滑、转换米制偏移并生成 `.geoloc.vrt` |
+| `make_pot_singlelook_amplitude.py` | 输出两期全分辨率单视幅度 TIFF |
+| `run_pot_tile_array.slurm` / `run_pot_merge.slurm` / `run_pot_amplitude_array.slurm` | 均读取环境变量 `POT_CONFIG`（完全参数化，换对无需改脚本） |
+| `submit_pot_fullscene.sh` | 自动分块提交（默认每批 12 个）、QOS 限额自动等待重试、从首个缺失块断点续跑 |
+| `deploy_pot_pair.sh` / `deploy_pot_batch.sh` | 一键校验输入、复制全部 B1+B2 通用脚本并生成独立的 `pot_pair_REF-SEC.conf` |
+
+<a id="sec-5-3"></a>
+
+### 5.3 快速替换参数与批量部署（`pot_pairs.tsv`）
+
+所有参数集中由 `pot_pair_REF-SEC.conf` 驱动，**不再手改脚本内的日期和路径**。
+
+#### 方式 1：部署单个时间对
 
 ```bash
-cd /work/home/panada/insar/proc/alos2_stack_NEW
-
-mkdir -p /work/home/panada/insar/archive/alos2_stack_NEW/slurm
-mkdir -p /work/home/panada/insar/archive/alos2_stack_NEW/config
-mkdir -p /work/home/panada/insar/archive/alos2_stack_NEW/logs
-
-cp *.slurm submit_*.sh /work/home/panada/insar/archive/alos2_stack_NEW/slurm/ 2>/dev/null
-cp mintpy/*.slurm /work/home/panada/insar/archive/alos2_stack_NEW/slurm/ 2>/dev/null
-cp alosStack.xml cmd_*.sh /work/home/panada/insar/archive/alos2_stack_NEW/config/ 2>/dev/null
-cp mintpy/*.txt mintpy/*.cfg /work/home/panada/insar/archive/alos2_stack_NEW/config/ 2>/dev/null
-cp *.log *.err /work/home/panada/insar/archive/alos2_stack_NEW/logs/ 2>/dev/null
-cp mintpy/*.log mintpy/*.err /work/home/panada/insar/archive/alos2_stack_NEW/logs/ 2>/dev/null
+bash deploy_pot_pair.sh \
+  --target-root /work/home/panada/insar/proc/126-740-RU2_7-20230505-240126 \
+  --ref 230505 \
+  --sec 240126 \
+  --geometry-date 230505 \
+  --frame 0740 \
+  --swath 1
 ```
+*(若想自定义窗口或搜索半径，直接追加 `--windows "64 96 128" --search 16 --spacing 8`。)*
 
-## 4. 包裹干涉相位 wrapped phase
+#### 方式 2：批量部署多个区域/多个时间对
 
-这里说的 **wrapped phase / phase / gradient**，主要对应你 ISCE2 流程里的这些文件。
-
-**在哪一步生成**
-
-1. **包裹干涉相位 wrapped phase**
-   
-   在 `cmd_2.sh` 的这一步生成：
+准备 6 列清单文件 `pot_pairs.tsv`（空格或 Tab 分隔，列依次为 `TARGET_ROOT REF SEC GEOMETRY_DATE FRAME SWATH`）：
 
 ```text
-form_interferogram.py
-mosaic_interferogram.py
-diff_interferogram.py
-look_coherence.py
+# TARGET_ROOT REF SEC GEOMETRY_DATE FRAME SWATH
+/work/home/panada/insar/proc/126-740-RU2_7-20230505-240126 230505 240126 230505 0740 1
+/work/home/panada/insar/proc/alos2_stack_NEW 231105 240128 240128 2860 1
 ```
 
-你真正常用的是差分后的包裹干涉图：
-
-```text
-pairs/230505-240126/insar/diff_230505-240126_8rlks_12alks.int
-```
-
-这个 `.int` 是复数干涉图，里面的相位 `angle(int)` 就是 wrapped phase，范围是 `-pi 到 pi`。
-
-2. **相干系数 coherence**
-
-也是 `look_coherence.py` 生成：
-
-```text
-pairs/230505-240126/insar/230505-240126_8rlks_12alks.cor
-```
-
-这个用来判断哪里可信，哪里可能只是噪声。
-
-3. **解缠相位 unwrapped phase**
-
-在 `cmd_4.sh` 的 `unwrap_interferogram.py` 生成：
-
-```text
-pairs/230505-240126/insar/filt_230505-240126_8rlks_12alks.unw
-pairs/230505-240126/insar/filt_230505-240126_8rlks_12alks_msk.unw
-```
-
-这个可以转 LOS 位移，做定量分析。
-
-4. **相位梯度 / 位移梯度**
-
-ISCE2 默认流程通常不会自动给你生成“gradient 图”。这个是你后处理自己算的。
-
-最推荐用这几个输入：
-
-```text
-wrapped phase: diff_230505-240126_8rlks_12alks.int
-unwrapped phase: filt_230505-240126_8rlks_12alks_msk.unw
-coherence: 230505-240126_8rlks_12alks.cor
-amplitude: 230505-240126_8rlks_12alks.amp
-```
-
-**怎么运用**
-
-你可以分三层看。
-
-第一层：看包裹相位条纹：
+一键批量复制代码（同时部署 B1 与 B2 全部脚本）并生成各自独立的 `pot_pair_REF-SEC.conf`：
 
 ```bash
-mdx.py pairs/230505-240126/insar/diff_230505-240126_8rlks_12alks.int
+bash deploy_pot_batch.sh pot_pairs.tsv
 ```
 
-或者用之前的 quicklook/导出脚本生成 png/tif。包裹相位主要看：
+<a id="sec-5-4"></a>
 
-```text
-条纹是否连续
-断层附近是否突然变密
-是否有条纹错断
-是否有局部异常圆斑/边界
+### 5.4 提交、断点续跑与输出结果
+
+对每个需要计算的像对，依次启动（不建议多个大工程同时启动以免争抢 QOS 配额）：
+
+```bash
+cd /目标工程路径
+nohup bash submit_pot_fullscene.sh \
+  /目标工程路径/pot_pair_REF-SEC.conf \
+  > submit_pot_REF-SEC.log 2>&1 &
+tail -f submit_pot_REF-SEC.log
 ```
 
-第二层：看解缠后的 LOS 位移：
+- **断点续跑**：若中途节点异常中断，直接重新执行上面同一条命令即可，脚本会自动从首个缺失的 `.npz` 块继续。
+- **主要输出**（位于 `pot_fullscene_<REF>-<SEC>/`）：
+  - `W{064,096,128}/range_offset_filtered_px.tif`、`azimuth_offset_filtered_px.tif`（单视像元单位，供阶段 B2 重采样直接读取）
+  - `W{064,096,128}/*_slant_m.tif`、`*_ground_m.tif`、`snr.tif`、`quality_valid_mask.tif` 与 `.geoloc.vrt`
+  - `common/common_land_mask.tif`、`center_latitude.tif`、`center_longitude.tif`、`processing_summary.json`
 
-```text
-filt_230505-240126_8rlks_12alks_msk.unw
+---
+
+<a id="sec-6"></a>
+
+## 6. 【路线 B2】基于 POT 偏移的单次复数 SLC 精配准与干涉出图（批量通用版）
+
+<a id="sec-6-1"></a>
+
+### 6.1 原理、映射公式与关键约束
+
+1. **映射组合公式（情况 A，不重复叠加初始偏移）**：
+   - 初配准辅景由初始映射 $T_0(\mathbf x) = \mathbf x + P(\mathbf x)$ 生成（对 `sec != geometry_date`，多项式 $P$ 由 `cull.off` 拟合；对 `sec == geometry_date` 则为线性/恒等映射）。
+   - POT 测得残余偏移 $\delta(\mathbf x)$（辅景减参考景），故参考景 $\mathbf x$ 对应原始辅景坐标 $T_0(\mathbf x + \delta)$。
+   - 转换成 ISCE `resamp_slc` 所需的逐像元残差影像：
+     $$D(\mathbf x) = \delta(\mathbf x) + P\bigl(\mathbf x + \delta(\mathbf x)\bigr) - P(\mathbf x)$$
+     代入 ISCE 内部求值即得 $\mathbf x + P(\mathbf x) + D(\mathbf x) = T_0(\mathbf x + \delta)$（代码内对 1-based `Poly2D` 显式加 `1.0`）。
+2. **单次复数重采样**：永远从 `dates/<SEC>/.../<SEC>.slc` **原始辅景**做一次性复数 sinc 插值，绝不对已插值过的 `dates_resampled/<SEC>` 二次重采样。
+3. **显式关闭 flatten**：`proc.flatten = False`，确保距离向 POT 残差只校正取样位置，不写入额外补偿相位抵消形变相位。
+4. **先全陆地完整出图，后置掩膜**：重采样阶段输出完整未掩膜复数 SLC（`240126_Wxxx_coreg.slc`）；干涉/相干/相位梯度按全陆地 `wbd == 0` 连续输出；若存在 `dem_visibility_<PAIR>/{shadow,layover}_mask.tif`，仅后置剔除确认阴影/叠掩（`shadow==1 | layover==1`）另存 `*_noshlay` 版本。
+
+<a id="sec-6-2"></a>
+
+### 6.2 代码文件清单
+
+| 文件 | 作用 |
+|---|---|
+| `pot_coreg_resample.py` | 通用单次复数重采样脚本：支持任意 `(REF, SEC, GEOMETRY_DATE, FRAME, SWATH)` 与任意窗口；内置 `--t0-check-only` 零 POT 复现门控与 `--reuse-residuals-dir` 残差复用 |
+| `pot_coreg_make_ifg.py` | 通用干涉/相干/梯度脚本：自动适配 ISCE2 `diff_interferogram.py` 的全部 3 种几何偏移情形；同时输出**无插值 96 视 `coherence_8x12`**、**`5×5` 相干性**、**三方向复数相位梯度**与可选 `_noshlay` 后置掩膜 |
+| `run_pot_coreg_resample_array.slurm` | 读取 `POT_CONFIG`，支持 T0 校验及各窗口 `%1` 串行重采样 |
+| `run_pot_coreg_ifg_array.slurm` | 读取 `POT_CONFIG`，对 `W000`（无 POT 对照）+ 全部 POT 窗口做干涉、相干、梯度并用 **`gdalwarp -r near`** 地理编码 |
+| `submit_pot_coreg_and_ifg.sh` | 一键串行编排脚本（`afterok` 依赖链：`T0 校验` → `各窗口重采样 (%1)` → `W000+各窗口干涉与地理编码 (%1)`） |
+| `pot_residual_path_test.py` / `pot_closure_test.py`（独立验证工具） | 分别验证残差影像 0 偏移逐比特一致 + `(+1,+1)` 正向平移符号，以及重采样后子区 DenseAmpcor 闭合精度 |
+
+<a id="sec-6-3"></a>
+
+### 6.3 一键提交与自动串联（复用 `pot_pair_REF-SEC.conf`）
+
+阶段 B1（第 5 节）跑完并生成 `pot_fullscene_<REF>-<SEC>/Wxxx/*_offset_filtered_px.tif` 后，直接复用**同一份** `pot_pair_REF-SEC.conf` 一键提交阶段 B2：
+
+```bash
+cd /目标工程路径
+bash submit_pot_coreg_and_ifg.sh /目标工程路径/pot_pair_REF-SEC.conf
+squeue -u panada
 ```
 
-它用于定量，比如某处 LOS 位移多少米。
+- 脚本会自动从 `pot_pair_REF-SEC.conf` 读取 `ROOT / REF / SEC / PAIR / GEOMETRY_DATE / FRAME / SWATH / WINDOWS`，自动计算 array 上下界并以 `%1` 串行提交，防止多窗口高内存和 QOS 越限。
+- 若同一像对已跑过 `pot_t0_check_<PAIR>/reproduction_report.json` 并通过，再次提交会自动跳过 T0 校验（也可手动加 `--skip-t0-check`）。
+- 如需批量串行跑完多对，只要在每对的 B1 完成后依次调用 `bash submit_pot_coreg_and_ifg.sh <对应conf>` 即可。
 
-ALOS-2 L 波段大致关系是：
+<a id="sec-6-4"></a>
 
-```text
-LOS 位移 = - unwrap_phase * wavelength / (4*pi)
+### 6.4 检验脚本与放行标准（新区域/新轨道首次必查）
+
+首次在新的轨道或新 ISCE2 环境启用路线 B2 时，建议按三道门控验收：
+1. **T0 复现门控**（`submit_pot_coreg_and_ifg.sh` 已内置）：`pot_t0_check_<PAIR>/reproduction_report.json` 中 `relative_complex_rms < 0.01`（理想为 `0.0`），确认 `cull.off`、多项式、Doppler 和 `flatten=False` 与 `dates_resampled` 完全一致。
+2. **残差路径符号测试**（`pot_residual_path_test.py`）：全 0 残差应 `relative_complex_rms = 0.0`；常数 `(+1,+1)` 残差与 `known(i+1,j+1)` 相关系数应 `> 0.99`（确认正向叠加）。
+3. **重采样闭合测试**（`pot_closure_test.py`）：在未掩膜的全幅精配准 SLC 上对大位移子区复测 DenseAmpcor，配准后残余偏移中位数应收敛到 `±0.1 px` 以内，消除量 `(before - after)` 对 `delta_filtered` 的回归斜率应接近 `1.0`。
+
+<a id="sec-6-5"></a>
+
+### 6.5 输出文件清单与四窗口公平量化对比
+
+#### 目录结构
+- **精配准单视复数 SLC**：`pot_coreg_fullscene_<PAIR>/W{064,096,128}/<SEC>_Wxxx_coreg.slc`（及 `.xml/.vrt`、`pot_residual_support_8rlks_12alks.tif`、`resampling_report.json`）
+- **干涉、相干性与相位梯度**：`pot_ifg_fullscene_<PAIR>/W{000,064,096,128}/`（`W000` 为无 POT 初配准对照组）
+
+#### 可直接拖入 QGIS 的地理编码成品（全部采用 `-r near` 无插值纯单像元）
+
+| 文件名 | 内容说明 |
+|---|---|
+| `raw_wrapped_phase_near_geo.tif` | 去几何相位前的原始缠绕相位（用于对照平地+地形条纹） |
+| `diff_wrapped_phase_near_geo.tif` | 去平地+去地形相位后的差分缠绕相位（未滤波，全陆地 `wbd==0`） |
+| `coherence_8x12_near_geo.tif` | **推荐**：无插值 96 视（`8×12`）单像元清晰相干图 |
+| `coherence_5x5_near_geo.tif` | 叠加 `5×5` 滑窗（`2,400` 视）的平滑相干图 |
+| `phase_gradient_range_near_geo.tif` | 雷达距离向复数相位梯度（`rad/8×12像元`） |
+| `phase_gradient_azimuth_near_geo.tif` | 雷达方位向复数相位梯度（`rad/8×12像元`） |
+| `phase_gradient_magnitude_near_geo.tif` | 复数相位梯度模（用于滑坡边界识别） |
+| `phase_gradient_magnitude_coh020_near_geo.tif` | 仅保留 96 视相干性 $\ge 0.2$ 的梯度显示版 |
+| `*_noshlay_near_geo.tif` | （可选）存在 `dem_visibility_<PAIR>/` 时自动生成的后置去阴影/叠掩版 |
+
+#### 四窗口公平定量对比模板（严格限定在 `WBD陆地 ∩ W064 ∩ W096 ∩ W128` 共同覆盖区）
+
+```bash
+source /work/home/panada/env/scons_env/bin/activate
+cd /目标工程路径
+
+python3 - /目标工程路径/pot_pair_REF-SEC.conf <<'EOF'
+import sys, subprocess, numpy as np
+from osgeo import gdal
+
+# 读取 pot_pair_REF-SEC.conf 中的变量
+cfg = {}
+for line in open(sys.argv[1]):
+    line = line.strip()
+    if "=" in line and not line.startswith("#"):
+        k, v = line.split("=", 1)
+        cfg[k.strip()] = v.strip().strip("'\"")
+
+pair, gdate = cfg["PAIR"], cfg["GEOMETRY_DATE"]
+wins = ["W000"] + [f"W{int(w):03d}" for w in cfg["WINDOWS"].split()]
+
+def rd(p, flt=False):
+    ds = gdal.Open(p)
+    a = ds.GetRasterBand(1).ReadAsArray()
+    ds = None
+    if flt:
+        a = a.astype(np.float32); a[a <= -9000] = np.nan
+    return a
+
+land = rd(f"dates_resampled/{gdate}/insar/{gdate}_8rlks_12alks.wbd.vrt") == 0
+common = land.copy()
+for w in wins[1:]:
+    common &= rd(f"pot_coreg_fullscene_{pair}/{w}/pot_residual_support_8rlks_12alks.tif") == 1
+
+coh, grad = {}, {}
+for w in wins:
+    coh[w]  = rd(f"pot_ifg_fullscene_{pair}/{w}/coherence_8x12.tif", flt=True)
+    grad[w] = rd(f"pot_ifg_fullscene_{pair}/{w}/phase_gradient_magnitude.tif", flt=True)
+    common &= np.isfinite(coh[w]) & np.isfinite(grad[w])
+
+print(f"=== {pair} common land pixels: n={int(common.sum())} ===")
+c0 = coh["W000"][common]
+for w in wins:
+    c, g = coh[w][common], grad[w][common]
+    dc = c - c0
+    print(f"  {w}: coh96 mean={c.mean():.4f} med={np.median(c):.4f} "
+          f"(>0.2:{(c>=0.2).mean():.3f} >0.3:{(c>=0.3).mean():.3f}) "
+          f"dCoh={dc.mean():+.4f} (improved:{(dc>0).mean():.3f}) | grad med={np.median(g):.4f}")
+EOF
 ```
-
-波长约：
-
-```text
-0.236 m
-```
-
-第三层：算梯度图。
-
-如果你想看“形变变化最快的地方”，可以对解缠相位或 LOS 位移算梯度。比如后面 geocode 成 GeoTIFF 后，在 QGIS 里也可以做：
-
-```text
-Raster Calculator / Slope / Gradient
-```
-
-但更稳的是服务器上先生成梯度 GeoTIFF，再放到 QGIS 叠卫星底图。
-
-分析时建议这样组合：
-
-```text
-wrapped phase：看条纹和局部高梯度
-unwrapped LOS：看位移量
-gradient：看边界/突变/高应变带
-coherence：筛掉低可信区域
-amplitude：辅助判断滑坡、崩塌、失相干区域
-```
-
-不要单看 gradient。gradient 会把真实断层边界放大，也会把噪声、低相干、水体、阴影、解缠错误一起放大。你需要和 `.cor` 相干图一起判断。
-
-
-
-
