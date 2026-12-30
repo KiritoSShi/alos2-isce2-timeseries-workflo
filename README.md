@@ -155,9 +155,16 @@ grep -A2 -n "FILE_NAME" /work/home/panada/insar/data/dem/wbd_1_arcsec/asf_waterm
 5. 支持 `ENABLE_SUBBAND=0/1` 开关控制是否写入上下子带 SLC；
 6. 不再因未复制 `mintpy/` 而在最后一行报错。
 
+创建脚本：
+
 ```bash
 cd /work/home/panada/insar/proc/alos2_stack_NEW
-cat <<'EOF' > retarget_project.sh
+nano retarget_project.sh
+```
+
+写入：
+
+```bash
 #!/bin/bash
 set -euo pipefail
 
@@ -298,8 +305,11 @@ echo "ENABLE_SUBBAND: ${ENABLE_SUBBAND}"
 echo "=== bash syntax check ==="
 bash -n *.slurm
 compgen -G "mintpy/*.slurm" >/dev/null && bash -n mintpy/*.slurm || true
-EOF
+```
 
+运行：
+
+```bash
 chmod +x retarget_project.sh
 ./retarget_project.sh
 ```
@@ -406,8 +416,17 @@ cd /work/home/panada/insar/proc/alos2_stack_NEW
 awk '/^# estimate SLC offsets$/ {exit} {print}' cmd_1.sh > run_cmd1_pre_offset.sh
 chmod +x run_cmd1_pre_offset.sh
 bash -n run_cmd1_pre_offset.sh
+```
 
-cat <<'EOF' > run_cmd1_pre_offset.slurm
+创建 Slurm：
+
+```bash
+nano run_cmd1_pre_offset.slurm
+```
+
+写入：
+
+```bash
 #!/bin/bash
 #SBATCH --job-name=alos_pre_offset
 #SBATCH --output=%x_%j.log
@@ -428,8 +447,11 @@ cd /work/home/panada/insar/proc/alos2_stack_NEW
 bash run_cmd1_pre_offset.sh
 find dates -maxdepth 1 -type d | sort
 find baseline -maxdepth 2 -type f | sort | head -50
-EOF
+```
 
+提交：
+
+```bash
 jid_pre=$(sbatch --parsable run_cmd1_pre_offset.slurm)
 echo "pre_offset/read_data job: $jid_pre"
 squeue -j "$jid_pre"
@@ -443,9 +465,16 @@ squeue -j "$jid_pre"
 
 生成初配准多项式偏移 `cull.off`、重采样共同网格单视 SLC（`dates_resampled/`）、参考日期几何 `lat/lon/hgt/los/wbd` 与各辅日期几何偏移 `rg.off/az.off`。
 
+创建提交脚本：
+
 ```bash
 cd /work/home/panada/insar/proc/alos2_stack_NEW
-cat <<'EOF' > submit_01_geometry.sh
+nano submit_01_geometry.sh
+```
+
+写入：
+
+```bash
 #!/bin/bash
 set -euo pipefail
 cd /work/home/panada/insar/proc/alos2_stack_NEW
@@ -459,8 +488,11 @@ echo "offset    $jid_offset"
 echo "resample  $jid_resample"
 echo "rdr2geo   $jid_tail"
 echo "geo2rdr   $jid_geo2rdr"
-EOF
+```
 
+运行：
+
+```bash
 bash submit_01_geometry.sh
 squeue -u panada
 ```
@@ -502,10 +534,15 @@ PAIRS=($(grep "^insarpair=" run_form_array.slurm | sed 's/.*=(//; s/).*//'))
 ls -d pairs/*/f1_*/s1
 ```
 
-2. 运行分块提交脚本 `submit_02_pairs_chunked.sh`（自动规避 `QOSMaxSubmitJobPerUserLimit=20` 限制）：
+2. 创建分块提交脚本 `submit_02_pairs_chunked.sh`（自动规避 `QOSMaxSubmitJobPerUserLimit=20` 限制）：
 
 ```bash
-cat <<'EOF' > submit_02_pairs_chunked.sh
+nano submit_02_pairs_chunked.sh
+```
+
+写入：
+
+```bash
 #!/bin/bash
 set -euo pipefail
 
@@ -575,8 +612,11 @@ echo "lookgeom $jid_geom"
 wait_job "$jid_geom" lookgeom
 echo "=== submit_02_pairs_chunked done ==="
 date
-EOF
+```
 
+运行：
+
+```bash
 chmod +x submit_02_pairs_chunked.sh
 bash -n submit_02_pairs_chunked.sh
 nohup bash submit_02_pairs_chunked.sh > submit_02_pairs_chunked.log 2>&1 &
@@ -607,10 +647,16 @@ ls -lh dates_resampled/${REF}/insar/${REF}_8rlks_12alks.{lat,lon,hgt,los,wbd}
 
 升级自旧版单对脚本：现在支持**任意数量的 pair 批量串行导出**，同时输出**差分缠绕相位**和**无插值单像元清晰相干图**（`geocode.py -interp_method nearest`，自动识别 `.cor` 的 Band 2，并输出未掩膜版与 `WBD==0` 水体掩膜版）：
 
+创建 Slurm：
+
 ```bash
 cd /work/home/panada/insar/proc/alos2_stack_NEW
+nano run_geo_phase_coh_array.slurm
+```
 
-cat <<'EOF' > run_geo_phase_coh_array.slurm
+写入：
+
+```bash
 #!/bin/bash
 #SBATCH --job-name=geo_phs_coh
 #SBATCH --output=%x_%A_%a.log
@@ -702,9 +748,12 @@ save_tif(f"geo_coherence_{pair}_wbdmask.tif",         np.where(valid_c & land, n
 lc = c[valid_c & land]
 print(f"{pair}: cor_band={c_band}, land_px={lc.size}, coh mean={lc.mean():.4f}, med={np.median(lc):.4f}, >0.2={(lc>=0.2).mean():.3f}, >0.3={(lc>=0.3).mean():.3f}")
 PY
-EOF
+```
 
-# 自动按 pair 数量提交（%1 串行，防止写同一个 wbd.geo 冲突）
+提交（自动按 pair 数量提交，`%1` 串行防止写同一个 `wbd.geo` 冲突）：
+
+```bash
+bash -n run_geo_phase_coh_array.slurm
 n_pairs=$(grep "^insarpair=" run_form_array.slurm | sed 's/.*=(//; s/).*//' | wc -w)
 sbatch --array=0-$((n_pairs - 1))%1 run_geo_phase_coh_array.slurm
 ```
@@ -724,11 +773,17 @@ sbatch --array=0-$((n_pairs - 1))%1 run_geo_phase_coh_array.slurm
 
 #### 2.5A 不剔除前：自动跑到 `fig_ion` 检查图
 
+清理旧 ion 结果后创建自动分块脚本：
+
 ```bash
 cd /work/home/panada/insar/proc/alos2_stack_NEW
 rm -rf pairs_ion dates_ion fig_ion
+nano submit_03_ion_until_check_chunked.sh
+```
 
-cat <<'EOF' > submit_03_ion_until_check_chunked.sh
+写入：
+
+```bash
 #!/bin/bash
 set -euo pipefail
 cd /work/home/panada/insar/proc/alos2_stack_NEW
@@ -782,10 +837,15 @@ jid_check=$(sbatch --parsable run_ion_check.slurm)
 wait_job "$jid_check" ion_check
 echo "=== STOP: inspect fig_ion manually ==="
 date
-EOF
+```
 
+运行：
+
+```bash
 chmod +x submit_03_ion_until_check_chunked.sh
+bash -n submit_03_ion_until_check_chunked.sh
 nohup bash submit_03_ion_until_check_chunked.sh > submit_03_ion_until_check_chunked.log 2>&1 &
+tail -f submit_03_ion_until_check_chunked.log
 ```
 
 #### 2.5B 打包 `fig_ion` 下载人工筛查
@@ -911,11 +971,12 @@ tar -czf fig_ion_check.tar.gz fig_ion
 
 ### 5.3 快速替换参数与批量部署（`pot_pairs.tsv`）
 
-所有参数集中由 `pot_pair_REF-SEC.conf` 驱动，**不再手改脚本内的日期和路径**。
+所有通用脚本统一放在模板目录 `/work/home/panada/insar/pot`（包含 B1 的 9 个脚本 + B2 新增/更新的 6 个脚本，共 15 个文件）；所有工程参数集中由 `pot_pair_REF-SEC.conf` 驱动，**不再手改脚本内的日期和路径**。
 
 #### 方式 1：部署单个时间对
 
 ```bash
+cd /work/home/panada/insar/pot
 bash deploy_pot_pair.sh \
   --target-root /work/home/panada/insar/proc/126-740-RU2_7-20230505-240126 \
   --ref 230505 \
@@ -928,7 +989,14 @@ bash deploy_pot_pair.sh \
 
 #### 方式 2：批量部署多个区域/多个时间对
 
-准备 6 列清单文件 `pot_pairs.tsv`（空格或 Tab 分隔，列依次为 `TARGET_ROOT REF SEC GEOMETRY_DATE FRAME SWATH`）：
+在模板目录新建 6 列清单文件 `pot_pairs.tsv`（空格或 Tab 分隔，列依次为 `TARGET_ROOT REF SEC GEOMETRY_DATE FRAME SWATH`）：
+
+```bash
+cd /work/home/panada/insar/pot
+nano pot_pairs.tsv
+```
+
+写入：
 
 ```text
 # TARGET_ROOT REF SEC GEOMETRY_DATE FRAME SWATH
@@ -939,6 +1007,7 @@ bash deploy_pot_pair.sh \
 一键批量复制代码（同时部署 B1 与 B2 全部脚本）并生成各自独立的 `pot_pair_REF-SEC.conf`：
 
 ```bash
+cd /work/home/panada/insar/pot
 bash deploy_pot_batch.sh pot_pairs.tsv
 ```
 
@@ -1044,12 +1113,19 @@ squeue -u panada
 
 #### 四窗口公平定量对比模板（严格限定在 `WBD陆地 ∩ W064 ∩ W096 ∩ W128` 共同覆盖区）
 
-```bash
-source /work/home/panada/env/scons_env/bin/activate
-cd /目标工程路径
+创建对比脚本：
 
-python3 - /目标工程路径/pot_pair_REF-SEC.conf <<'EOF'
-import sys, subprocess, numpy as np
+```bash
+cd /目标工程路径
+nano compare_pot_windows.py
+```
+
+写入：
+
+```python
+#!/usr/bin/env python3
+import sys
+import numpy as np
 from osgeo import gdal
 
 # 读取 pot_pair_REF-SEC.conf 中的变量
@@ -1090,5 +1166,11 @@ for w in wins:
     print(f"  {w}: coh96 mean={c.mean():.4f} med={np.median(c):.4f} "
           f"(>0.2:{(c>=0.2).mean():.3f} >0.3:{(c>=0.3).mean():.3f}) "
           f"dCoh={dc.mean():+.4f} (improved:{(dc>0).mean():.3f}) | grad med={np.median(g):.4f}")
-EOF
+```
+
+运行：
+
+```bash
+source /work/home/panada/env/scons_env/bin/activate
+python3 compare_pot_windows.py /目标工程路径/pot_pair_REF-SEC.conf
 ```
